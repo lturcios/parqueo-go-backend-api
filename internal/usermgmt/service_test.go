@@ -346,3 +346,24 @@ func TestChangeOwnPasswordRequiresCurrentPassword(t *testing.T) {
 		t.Fatal("expected the new password to be stored as bcrypt")
 	}
 }
+
+// collationStore resolves accent-variant emails to the same row, like utf8mb4_unicode_ci.
+type collationStore struct{ *fakeStore }
+
+func (s collationStore) Get(ctx context.Context, email string) (Account, error) {
+	return s.fakeStore.Get(ctx, strings.ReplaceAll(email, "á", "a"))
+}
+
+func TestResetPasswordRejectsOwnAccountResolvedByCollation(t *testing.T) {
+	self := admin
+	self.PasswordHash = hashOf(t, "adminpass1")
+	store := newFakeStore(self)
+
+	err := newTestService(collationStore{store}).ResetPassword(context.Background(), admin, "ádmin@example.com", "newpassword")
+	if !errors.Is(err, ErrSelfReset) {
+		t.Fatalf("expected ErrSelfReset, got %v", err)
+	}
+	if bcrypt.CompareHashAndPassword([]byte(store.accounts[admin.Email].PasswordHash), []byte("adminpass1")) != nil {
+		t.Fatal("the admin's password must stay unchanged")
+	}
+}

@@ -253,6 +253,11 @@ func (s *Service) ResetPassword(ctx context.Context, admin Account, email, passw
 	if target.InstitutionID != admin.InstitutionID {
 		return ErrNotFound
 	}
+	// The database collation ignores case and accents, so the row found may be the
+	// admin's own even when the request email differs: check the stored email too.
+	if strings.EqualFold(target.Email, admin.Email) {
+		return ErrSelfReset
+	}
 	return s.setPassword(ctx, target.Email, password)
 }
 
