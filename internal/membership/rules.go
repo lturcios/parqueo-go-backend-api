@@ -55,7 +55,10 @@ var (
 	ErrPlanNotFound        = errors.New("membership plan not found")
 	ErrRateCode            = errors.New("this budget code is already used by a rate of your institution")
 	ErrPlanCode            = errors.New("this budget code is already used by another membership plan")
-	ErrBusy                = errors.New("someone else is changing this membership, try again")
+	ErrBusy                = errors.New("this membership is busy, try again")
+	// ErrDeadlock is a transaction the database rolled back as a deadlock victim: the service
+	// retries it, and reports ErrBusy when every attempt lost.
+	ErrDeadlock = errors.New("membership transaction rolled back by a deadlock")
 	ErrNoPaidPeriod        = errors.New("the plate can only change while a paid period of the membership is current")
 	ErrPlateAlreadyChanged = errors.New("the plate was already changed during the current paid period")
 	ErrPlateTaken          = errors.New("this plate already has a membership")

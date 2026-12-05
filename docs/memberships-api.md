@@ -113,7 +113,8 @@ replacing `{nueva}` with the new plate as it is typed (`observaciones` is requir
 plan, `monto` 0, `usuario` the caller) starts the day after the latest end when the membership is
 still valid, otherwise today, and lasts `dias` days. It does not count for the limit of one paid
 period ahead. Response: a period like the ones in `periodos`. Errors: `400`, `404`, `409`
-(`"someone else is changing this membership, try again"` after 3 attempts losing the row lock).
+(`"this membership is busy, try again"` when another request holds the membership row for more than
+5 seconds, or after 3 attempts lost to deadlocks; only deadlocks are retried).
 
 ### `POST /api/memberships/:id/plate-change` (admin) -> `201`, the history record
 
@@ -153,3 +154,17 @@ current paid period"`), or when the new plate already has a membership
 - `PATCH /api/movements/:pagoId/tarifa`: `400` `"membership tickets cannot change rate"` for a
   ticket with a plan code, and `400` `"a membership plan cannot be used as a ticket rate"` when the
   new code is a plan code.
+
+## Integration test
+
+The SQL of the memberships (list, detail, courtesy chaining, plate change, budget code conflicts
+and their locks, income split) is covered by a test that needs a real MySQL, so it only runs with
+the `integration` build tag and a DSN; `go test ./...` never needs a database.
+
+1. Create an empty database whose name ends with `_test` and load `parqueos.sql` (without its
+   `CREATE DATABASE`/`USE` lines; add `CREATE TABLE instituciones (id SMALLINT PRIMARY KEY, nombre
+   VARCHAR(50));` first if the dump lacks it) and then `migrations/002_memberships.sql`.
+2. `PARQUEO_TEST_MYSQL_DSN='user:pass@tcp(127.0.0.1:3306)/parqueo_test?parseTime=True&loc=Local&charset=utf8mb4' go test -tags integration ./internal/repository/`
+
+The test deletes every row of the parqueo tables and refuses a database whose name does not end
+with `_test`. It takes about 15 seconds (it waits out one 5-second lock wait).

@@ -11,8 +11,8 @@ import (
 	"unicode/utf8"
 )
 
-// lockAttempts is how many times locked work runs when it loses a lock to a concurrent
-// transaction, like the Java API's sale.
+// lockAttempts is how many times locked work runs when it is a deadlock victim, like the
+// Java API's sale. A lock wait timeout is not retried: it already waited its full bound.
 const lockAttempts = 3
 
 // Row is a membership of the list with its latest end and the plan of its latest paid period.
@@ -46,9 +46,9 @@ type PlateChange struct {
 // Store reads and writes the membership tables of an institution.
 type Store interface {
 	Plans(ctx context.Context, institutionID int16) ([]Plan, error)
-	// CodeConflict returns ErrRateCode when a rate of the institution uses the budget code,
-	// ErrPlanCode when a plan other than excludePlanID does, nil otherwise.
-	CodeConflict(ctx context.Context, institutionID int16, code, excludePlanID int) error
+	// CreatePlan inserts the plan, or returns ErrRateCode when a rate of the institution uses
+	// its budget code or ErrPlanCode when another plan does. The check and the insert run in
+	// one transaction serialized per institution, so two creations of one code cannot both win.
 	CreatePlan(ctx context.Context, institutionID int16, p Plan) (Plan, error)
 	// UpdatePlan rewrites every field of the plan but its code, or returns ErrPlanNotFound.
 	UpdatePlan(ctx context.Context, institutionID int16, p Plan) error
@@ -59,8 +59,9 @@ type Store interface {
 	Detail(ctx context.Context, institutionID int16, id int) (Detail, error)
 	// Locked runs fn in one transaction that holds the membership row locked (SELECT ... FOR
 	// UPDATE), like the Java API's sale, so concurrent uploads and web changes of one plate
-	// are serialized. It returns ErrNotFound for a membership of another institution and
-	// ErrBusy when the transaction lost a lock (deadlock or lock wait timeout).
+	// are serialized. It returns ErrNotFound for a membership of another institution,
+	// ErrDeadlock when the transaction was a deadlock victim and ErrBusy when the lock wait
+	// timed out (a short, bounded wait).
 	Locked(ctx context.Context, institutionID int16, id int, fn func(Locked) error) error
 }
 
@@ -113,9 +114,6 @@ func (s *Service) CreatePlan(ctx context.Context, institutionID int16, p Plan) (
 	p.ID = 0
 	p, err := p.Normalize()
 	if err != nil {
-		return Plan{}, err
-	}
-	if err := s.store.CodeConflict(ctx, institutionID, p.Code, 0); err != nil {
 		return Plan{}, err
 	}
 	return s.store.CreatePlan(ctx, institutionID, p)
@@ -248,12 +246,16 @@ func (s *Service) Get(ctx context.Context, institutionID int16, id int) (View, e
 	return v, nil
 }
 
-// locked runs fn under the membership lock, retrying when a concurrent transaction wins.
+// locked runs fn under the membership lock, retrying only when the transaction is a
+// deadlock victim. A lock wait timeout answers ErrBusy right away.
 func (s *Service) locked(ctx context.Context, institutionID int16, id int, fn func(Locked) error) error {
 	for attempt := 1; ; attempt++ {
 		err := s.store.Locked(ctx, institutionID, id, fn)
-		if !errors.Is(err, ErrBusy) || attempt >= lockAttempts {
+		if !errors.Is(err, ErrDeadlock) {
 			return err
+		}
+		if attempt >= lockAttempts {
+			return ErrBusy
 		}
 	}
 }

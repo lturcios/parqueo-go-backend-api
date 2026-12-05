@@ -24,7 +24,8 @@ func TestMembershipConflictMapsLockAndUniqueKeyErrors(t *testing.T) {
 		err  error
 		want error
 	}{
-		{&mysql.MySQLError{Number: 1213, Message: "Deadlock found"}, membership.ErrBusy},
+		{&mysql.MySQLError{Number: 1213, Message: "Deadlock found"}, membership.ErrDeadlock},
+		{&mysql.MySQLError{Number: 1062, Message: "Duplicate entry '1-9001' for key 'parkplanesmembresia.uq_planes_codigo'"}, membership.ErrPlanCode},
 		{&mysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}, membership.ErrBusy},
 		{&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'x' for key 'parkmembresias.uq_membresias_placa'"}, membership.ErrPlateTaken},
 		{&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'x' for key 'uq_membresias_placa'"}, membership.ErrPlateTaken},
@@ -42,6 +43,30 @@ func TestMembershipConflictMapsLockAndUniqueKeyErrors(t *testing.T) {
 	plain := errors.New("connection refused")
 	if got := membershipConflict(plain); got != plain {
 		t.Errorf("other errors must pass through, got %v", got)
+	}
+}
+
+func TestPlanCreationReportsEveryLostLockAsBusy(t *testing.T) {
+	for _, number := range []uint16{1213, 1205} {
+		if got := planWriteConflict(&mysql.MySQLError{Number: number}); !errors.Is(got, membership.ErrBusy) {
+			t.Errorf("MySQL error %d: expected ErrBusy, got %v", number, got)
+		}
+	}
+	if got := planWriteConflict(membership.ErrRateCode); got != membership.ErrRateCode {
+		t.Errorf("rule errors must pass through, got %v", got)
+	}
+}
+
+func TestRowsQueryAggregatesOnlyTheInstitutionsPeriods(t *testing.T) {
+	query, args := rowsQuery(3, "")
+	derived := query[strings.Index(query, "JOIN (SELECT pe."):strings.Index(query, ") x ON")]
+	if !strings.Contains(derived, "mm.institucion_id_fk = ?") || strings.Count(query, "?") != 2 || len(args) != 2 {
+		t.Fatalf("the derived table must be filtered by institution: %s %v", query, args)
+	}
+	query, args = rowsQuery(3, "ABC")
+	derived = query[strings.Index(query, "JOIN (SELECT pe."):strings.Index(query, ") x ON")]
+	if !strings.Contains(derived, "mm.placa LIKE ?") || strings.Count(query, "?") != 4 || len(args) != 4 || args[1] != "%ABC%" || args[3] != "%ABC%" {
+		t.Fatalf("the plate filter must reach the derived table too: %s %v", query, args)
 	}
 }
 

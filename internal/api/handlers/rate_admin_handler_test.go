@@ -23,10 +23,6 @@ func (m *memoryRates) LocationInInstitution(ctx context.Context, locationID uint
 	return locationID == 8 && institutionID == 1, nil
 }
 
-func (m *memoryRates) PlanCodeInUse(ctx context.Context, institutionID int16, code int) (bool, error) {
-	return m.planCodes[code], nil
-}
-
 func (m *memoryRates) Current(ctx context.Context, locationID uint) ([]rates.Code, error) {
 	var out []rates.Code
 	for _, c := range m.current {
@@ -36,6 +32,9 @@ func (m *memoryRates) Current(ctx context.Context, locationID uint) ([]rates.Cod
 }
 
 func (m *memoryRates) Create(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
+	if m.planCodes[d.Code] {
+		return rates.ErrPlanCode
+	}
 	if d.Code == 4242 {
 		return rates.ErrBusy // another admin holds the lock
 	}
@@ -48,6 +47,9 @@ func (m *memoryRates) Create(ctx context.Context, institutionID int16, locationI
 }
 
 func (m *memoryRates) Replace(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
+	if m.planCodes[d.Code] {
+		return rates.ErrPlanCode
+	}
 	if _, ok := m.current[d.Code]; !ok {
 		return rates.ErrNotFound
 	}

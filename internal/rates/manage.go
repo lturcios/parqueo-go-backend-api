@@ -189,17 +189,18 @@ func defaultStays(p Plan) []int {
 
 // Store reads and versions parktarifas rows.
 type Store interface {
-	// PlanCodeInUse reports whether a membership plan of the institution uses the budget code:
-	// the POS treats a plan code as a free exit, so a rate must never share it.
-	PlanCodeInUse(ctx context.Context, institutionID int16, code int) (bool, error)
 	// LocationInInstitution reports whether a location belongs to an institution.
 	LocationInInstitution(ctx context.Context, locationID uint, institutionID int16) (bool, error)
 	// Current returns the current (vigente=1) codes of a location.
 	Current(ctx context.Context, locationID uint) ([]Code, error)
-	// Create inserts the tiers of a new current code, or returns ErrExists.
+	// Create inserts the tiers of a new current code, or returns ErrExists, or ErrPlanCode when
+	// a membership plan of the institution uses the code: the POS treats a plan code as a free
+	// exit, so a rate must never share it. The plan check and the write run in one transaction
+	// serialized per institution with the plan creation.
 	Create(ctx context.Context, institutionID int16, locationID uint, d Draft, vigencia time.Time) error
 	// Replace sets the current tiers of a code to vigente=0 and inserts the new ones in one
-	// transaction, or returns ErrNotFound when the code is not current at the location.
+	// transaction, or returns ErrNotFound when the code is not current at the location, or
+	// ErrPlanCode like Create.
 	Replace(ctx context.Context, institutionID int16, locationID uint, d Draft, vigencia time.Time) error
 	// Deactivate sets the current tiers of a code to vigente=0, or returns ErrNotFound, or
 	// ErrInUse while open vehicle movements of the location use the code.
@@ -256,9 +257,6 @@ func (s *Service) Create(ctx context.Context, institutionID int16, locationID ui
 	if err != nil {
 		return Draft{}, err
 	}
-	if err := s.checkPlanCode(ctx, institutionID, d.Code); err != nil {
-		return Draft{}, err
-	}
 	return d, s.store.Create(ctx, institutionID, locationID, d, s.today())
 }
 
@@ -273,9 +271,6 @@ func (s *Service) Replace(ctx context.Context, institutionID int16, locationID u
 	if err != nil {
 		return Draft{}, err
 	}
-	if err := s.checkPlanCode(ctx, institutionID, d.Code); err != nil {
-		return Draft{}, err
-	}
 	return d, s.store.Replace(ctx, institutionID, locationID, d, s.today())
 }
 
@@ -285,16 +280,4 @@ func (s *Service) Deactivate(ctx context.Context, institutionID int16, locationI
 		return err
 	}
 	return s.store.Deactivate(ctx, locationID, code)
-}
-
-// checkPlanCode rejects a rate code that a membership plan of the institution uses.
-func (s *Service) checkPlanCode(ctx context.Context, institutionID int16, code int) error {
-	inUse, err := s.store.PlanCodeInUse(ctx, institutionID, code)
-	if err != nil {
-		return err
-	}
-	if inUse {
-		return ErrPlanCode
-	}
-	return nil
 }

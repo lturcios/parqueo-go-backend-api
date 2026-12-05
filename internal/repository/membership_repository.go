@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -30,16 +31,25 @@ const (
 // parseDay reads a yyyy-MM-dd text as a date at 00:00 UTC.
 func parseDay(s string) (time.Time, error) { return time.Parse("2006-01-02", s) }
 
-// membershipConflict maps the errors of a concurrent membership change: a lost lock is
-// ErrBusy and each unique key of the plate change has its own error.
+// lockWaitSeconds bounds how long membership transactions wait for a row lock, so a busy
+// membership answers 409 in seconds instead of after the server default (50 s).
+const lockWaitSeconds = 5
+
+// membershipConflict maps the errors of a concurrent membership change: a deadlock victim is
+// ErrDeadlock (the service retries it), a lock wait timeout is ErrBusy and each unique key
+// has its own error.
 func membershipConflict(err error) error {
 	var myErr *mysql.MySQLError
 	if !errors.As(err, &myErr) {
 		return err
 	}
 	switch {
-	case myErr.Number == mysqlDeadlock || myErr.Number == mysqlLockWaitTimeout:
+	case myErr.Number == mysqlDeadlock:
+		return membership.ErrDeadlock
+	case myErr.Number == mysqlLockWaitTimeout:
 		return membership.ErrBusy
+	case myErr.Number == mysqlDuplicateKey && strings.Contains(myErr.Message, "parkplanesmembresia"):
+		return membership.ErrPlanCode
 	case myErr.Number == mysqlDuplicateKey && strings.Contains(myErr.Message, "uq_membresias_placa"):
 		return membership.ErrPlateTaken
 	case myErr.Number == mysqlDuplicateKey && strings.Contains(myErr.Message, "uq_placas_periodo"):
@@ -78,9 +88,16 @@ func (MembershipStore) Plans(ctx context.Context, institutionID int16) ([]member
 	return plans, err
 }
 
-// CodeConflict checks the budget code against the rates and the plans of the institution.
-func (MembershipStore) CodeConflict(ctx context.Context, institutionID int16, code, excludePlanID int) error {
-	db := database.DB.WithContext(ctx)
+// lockInstitution serializes the writers of budget codes (plan and rate creation) of one
+// institution: the code check and the write that follows run under this row lock, always
+// taken first, so two concurrent writers of one code cannot both pass the check.
+func lockInstitution(tx *gorm.DB, institutionID int16) error {
+	var ids []int
+	return tx.Raw("SELECT id FROM instituciones WHERE id = ? FOR UPDATE", institutionID).Scan(&ids).Error
+}
+
+// codeConflict checks the budget code against the rates and the plans of the institution.
+func codeConflict(db *gorm.DB, institutionID int16, code int) error {
 	var rates int64
 	if err := db.Table("parktarifas").Where("institucion_id_fk = ? AND codigo_presup = ?", institutionID, code).Count(&rates).Error; err != nil {
 		return err
@@ -90,7 +107,7 @@ func (MembershipStore) CodeConflict(ctx context.Context, institutionID int16, co
 	}
 	var plans int64
 	if err := db.Table("parkplanesmembresia").
-		Where("institucion_id_fk = ? AND codigo_presup = ? AND id <> ?", institutionID, code, excludePlanID).
+		Where("institucion_id_fk = ? AND codigo_presup = ?", institutionID, code).
 		Count(&plans).Error; err != nil {
 		return err
 	}
@@ -100,12 +117,39 @@ func (MembershipStore) CodeConflict(ctx context.Context, institutionID int16, co
 	return nil
 }
 
-func (MembershipStore) CreatePlan(ctx context.Context, institutionID int16, p membership.Plan) (membership.Plan, error) {
+// insertPlan inserts a plan row of the institution.
+func insertPlan(tx *gorm.DB, institutionID int16, p membership.Plan) (planRow, error) {
 	row := planRow{InstitucionID: institutionID, CodigoPresup: p.Code, Descripcion: p.Description, Duracion: p.Duration, Unidad: p.Unit, Precio: p.Price, Vigente: p.Active}
-	if err := database.DB.WithContext(ctx).Create(&row).Error; err != nil {
+	return row, tx.Create(&row).Error
+}
+
+// planWriteConflict maps the errors of a plan creation; every lost lock is a plain ErrBusy
+// because nothing retries it.
+func planWriteConflict(err error) error {
+	err = membershipConflict(err)
+	if errors.Is(err, membership.ErrDeadlock) {
+		return membership.ErrBusy
+	}
+	return err
+}
+
+func (MembershipStore) CreatePlan(ctx context.Context, institutionID int16, p membership.Plan) (membership.Plan, error) {
+	var created membership.Plan
+	err := planWriteConflict(database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockInstitution(tx, institutionID); err != nil {
+			return err
+		}
+		if err := codeConflict(tx, institutionID, p.Code); err != nil {
+			return err
+		}
+		row, err := insertPlan(tx, institutionID, p)
+		created = row.plan()
+		return err
+	}))
+	if err != nil {
 		return membership.Plan{}, err
 	}
-	return row.plan(), nil
+	return created, nil
 }
 
 func (MembershipStore) UpdatePlan(ctx context.Context, institutionID int16, p membership.Plan) error {
@@ -137,22 +181,33 @@ type membershipRow struct {
 
 // rowsSelect lists memberships with the latest end of their periods and the plan of the
 // latest paid period (a courtesy period has no plan).
+// The aggregate only reads the periods of the institution's memberships (and of the plate
+// filter), never every institution's.
 const rowsSelect = "SELECT m.id, m.placa, DATE_FORMAT(x.fin, " + dayFormat + ") AS fin," +
 	" COALESCE((SELECT pl.descripcion FROM parkmembresias_periodos pp" +
 	" JOIN parkplanesmembresia pl ON pl.id = pp.plan_id_fk" +
 	" WHERE pp.membresia_id_fk = m.id AND pp.tipo <> 'cortesia'" +
 	" ORDER BY pp.fin DESC, pp.inicio DESC LIMIT 1), '') AS plan_descripcion" +
 	" FROM parkmembresias m" +
-	" JOIN (SELECT membresia_id_fk, MAX(fin) AS fin FROM parkmembresias_periodos GROUP BY membresia_id_fk) x" +
-	" ON x.membresia_id_fk = m.id" +
-	" WHERE m.institucion_id_fk = ?"
+	" JOIN (SELECT pe.membresia_id_fk, MAX(pe.fin) AS fin FROM parkmembresias_periodos pe" +
+	" JOIN parkmembresias mm ON mm.id = pe.membresia_id_fk WHERE mm.institucion_id_fk = ?{mm}" +
+	" GROUP BY pe.membresia_id_fk) x ON x.membresia_id_fk = m.id" +
+	" WHERE m.institucion_id_fk = ?{m}"
+
+// rowsQuery builds the list query of an institution, filtered by plate when it is not empty.
+func rowsQuery(institutionID int16, plate string) (string, []any) {
+	filter := strings.NewReplacer("{mm}", "", "{m}", "")
+	args := []any{institutionID, institutionID}
+	if plate != "" {
+		like := "%" + plate + "%"
+		filter = strings.NewReplacer("{mm}", " AND mm.placa LIKE ?", "{m}", " AND m.placa LIKE ?")
+		args = []any{institutionID, like, institutionID, like}
+	}
+	return filter.Replace(rowsSelect), args
+}
 
 func (MembershipStore) Rows(ctx context.Context, institutionID int16, plate string) ([]membership.Row, error) {
-	query, args := rowsSelect, []any{institutionID}
-	if plate != "" {
-		query += " AND m.placa LIKE ?"
-		args = append(args, "%"+plate+"%")
-	}
+	query, args := rowsQuery(institutionID, plate)
 	var found []struct {
 		ID              int
 		Placa           string
@@ -262,16 +317,31 @@ func lockMembership(db *gorm.DB, institutionID int16, id int) *gorm.DB {
 // Locked runs fn in one transaction holding the membership row. The lock is the first
 // statement, so every later read sees what concurrent sales committed before it.
 func (MembershipStore) Locked(ctx context.Context, institutionID int16, id int, fn func(membership.Locked) error) error {
-	return membershipConflict(database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var rows []membershipRow
-		if err := lockMembership(tx, institutionID, id).Scan(&rows).Error; err != nil {
+	return membershipConflict(withBoundedLockWait(ctx, func(conn *gorm.DB) error {
+		return conn.Transaction(func(tx *gorm.DB) error {
+			var rows []membershipRow
+			if err := lockMembership(tx, institutionID, id).Scan(&rows).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return membership.ErrNotFound
+			}
+			return fn(&lockedMembership{tx: tx, institutionID: institutionID, id: id, plate: rows[0].Placa})
+		})
+	}))
+}
+
+// withBoundedLockWait runs fn on one dedicated connection whose lock wait timeout is
+// lockWaitSeconds. The session variable is restored before the connection returns to the
+// pool, so it never leaks to other requests.
+func withBoundedLockWait(ctx context.Context, fn func(conn *gorm.DB) error) error {
+	return database.DB.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+		if err := conn.Exec(fmt.Sprintf("SET SESSION innodb_lock_wait_timeout = %d", lockWaitSeconds)).Error; err != nil {
 			return err
 		}
-		if len(rows) == 0 {
-			return membership.ErrNotFound
-		}
-		return fn(&lockedMembership{tx: tx, institutionID: institutionID, id: id, plate: rows[0].Placa})
-	}))
+		defer conn.WithContext(context.Background()).Exec("SET SESSION innodb_lock_wait_timeout = DEFAULT")
+		return fn(conn)
+	})
 }
 
 type lockedMembership struct {

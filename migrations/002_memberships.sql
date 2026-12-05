@@ -28,6 +28,8 @@ CREATE TABLE parkplanesmembresia (
   vigente TINYINT(1) NOT NULL DEFAULT 1,
   creado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
+  -- A plan code identifies membership tickets on the POS: never two plans with one code.
+  UNIQUE KEY uq_planes_codigo (institucion_id_fk, codigo_presup),
   KEY idx_planes_institucion (institucion_id_fk, vigente),
   CONSTRAINT fk_planes_institucion FOREIGN KEY (institucion_id_fk) REFERENCES instituciones (id),
   CONSTRAINT chk_planes_unidad CHECK (unidad IN ('M', 'D')),

@@ -13,7 +13,8 @@ type fakeStore struct {
 	plans      []Plan
 	rateCodes  map[int]bool
 	details    map[int]*Detail
-	busyFirst  int // Locked fails with ErrBusy this many times before running
+	busyFirst  int   // Locked fails with busyErr this many times before running
+	busyErr    error // ErrDeadlock when nil
 	lockedRuns int
 	taken      map[string]bool
 	courtesy   []Courtesy
@@ -23,19 +24,15 @@ type fakeStore struct {
 
 func (f *fakeStore) Plans(ctx context.Context, inst int16) ([]Plan, error) { return f.plans, nil }
 
-func (f *fakeStore) CodeConflict(ctx context.Context, inst int16, code, excludePlanID int) error {
-	if f.rateCodes[code] {
-		return ErrRateCode
+func (f *fakeStore) CreatePlan(ctx context.Context, inst int16, p Plan) (Plan, error) {
+	if f.rateCodes[p.Code] {
+		return Plan{}, ErrRateCode
 	}
-	for _, p := range f.plans {
-		if p.Code == code && p.ID != excludePlanID {
-			return ErrPlanCode
+	for _, other := range f.plans {
+		if other.Code == p.Code {
+			return Plan{}, ErrPlanCode
 		}
 	}
-	return nil
-}
-
-func (f *fakeStore) CreatePlan(ctx context.Context, inst int16, p Plan) (Plan, error) {
 	p.ID = len(f.plans) + 1
 	f.plans = append(f.plans, p)
 	return p, nil
@@ -75,7 +72,10 @@ func (f *fakeStore) Locked(ctx context.Context, inst int16, id int, fn func(Lock
 	f.lockedRuns++
 	if f.busyFirst > 0 {
 		f.busyFirst--
-		return ErrBusy
+		if f.busyErr != nil {
+			return f.busyErr
+		}
+		return ErrDeadlock
 	}
 	d, ok := f.details[id]
 	if !ok || inst != 1 {
@@ -310,7 +310,22 @@ func TestCourtesyValidatesDaysAndReasonAndTheMembership(t *testing.T) {
 	}
 }
 
-func TestLockedWorkRetriesThreeTimesOnLockConflicts(t *testing.T) {
+func TestLockWaitTimeoutIsNotRetried(t *testing.T) {
+	svc, store := newService(paid("p1", TypeSale, "2026-11-20", "2026-12-19"))
+	store.busyFirst, store.busyErr = 1, ErrBusy
+	if _, err := svc.Courtesy(context.Background(), 1, 7, 5, "ok", "a@example.com"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("expected ErrBusy, got %v", err)
+	}
+	if store.lockedRuns != 1 {
+		t.Fatalf("a lock wait timeout must answer at once, got %d attempts", store.lockedRuns)
+	}
+	store.busyFirst, store.lockedRuns = 1, 0
+	if _, err := svc.ChangePlate(context.Background(), 1, 7, changeRequest("XYZ987", "obs")); !errors.Is(err, ErrBusy) || store.lockedRuns != 1 {
+		t.Fatalf("plate change: expected one attempt and ErrBusy, got %d, %v", store.lockedRuns, err)
+	}
+}
+
+func TestLockedWorkRetriesThreeTimesOnDeadlocks(t *testing.T) {
 	svc, store := newService(paid("p1", TypeSale, "2026-11-20", "2026-12-19"))
 	store.busyFirst = 2
 	if _, err := svc.Courtesy(context.Background(), 1, 7, 5, "ok", "a@example.com"); err != nil {

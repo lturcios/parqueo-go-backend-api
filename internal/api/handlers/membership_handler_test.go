@@ -24,19 +24,15 @@ func (m *memoryMemberships) Plans(ctx context.Context, inst int16) ([]membership
 	return m.plans, nil
 }
 
-func (m *memoryMemberships) CodeConflict(ctx context.Context, inst int16, code, exclude int) error {
-	if code == 1001 {
-		return membership.ErrRateCode
+func (m *memoryMemberships) CreatePlan(ctx context.Context, inst int16, p membership.Plan) (membership.Plan, error) {
+	if p.Code == 1001 {
+		return membership.Plan{}, membership.ErrRateCode
 	}
-	for _, p := range m.plans {
-		if p.Code == code && p.ID != exclude {
-			return membership.ErrPlanCode
+	for _, other := range m.plans {
+		if other.Code == p.Code {
+			return membership.Plan{}, membership.ErrPlanCode
 		}
 	}
-	return nil
-}
-
-func (m *memoryMemberships) CreatePlan(ctx context.Context, inst int16, p membership.Plan) (membership.Plan, error) {
 	p.ID = len(m.plans) + 1
 	m.plans = append(m.plans, p)
 	return p, nil

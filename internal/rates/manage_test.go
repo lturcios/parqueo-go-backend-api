@@ -140,10 +140,6 @@ func (f *fakeStore) LocationInInstitution(ctx context.Context, locationID uint, 
 	return ok && inst == institutionID, nil
 }
 
-func (f *fakeStore) PlanCodeInUse(ctx context.Context, institutionID int16, code int) (bool, error) {
-	return f.planCodes[code], nil
-}
-
 func (f *fakeStore) Current(ctx context.Context, locationID uint) ([]Code, error) {
 	var out []Code
 	for _, c := range f.current[locationID] {
@@ -153,6 +149,9 @@ func (f *fakeStore) Current(ctx context.Context, locationID uint) ([]Code, error
 }
 
 func (f *fakeStore) Create(ctx context.Context, institutionID int16, locationID uint, d Draft, vigencia time.Time) error {
+	if f.planCodes[d.Code] {
+		return ErrPlanCode
+	}
 	if _, ok := f.current[locationID][d.Code]; ok {
 		return ErrExists
 	}
@@ -161,6 +160,9 @@ func (f *fakeStore) Create(ctx context.Context, institutionID int16, locationID 
 }
 
 func (f *fakeStore) Replace(ctx context.Context, institutionID int16, locationID uint, d Draft, vigencia time.Time) error {
+	if f.planCodes[d.Code] {
+		return ErrPlanCode
+	}
 	if _, ok := f.current[locationID][d.Code]; !ok {
 		return ErrNotFound
 	}
