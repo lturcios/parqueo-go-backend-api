@@ -93,12 +93,12 @@ const (
 const planOfMovement = "parkplanesmembresia pl WHERE pl.codigo_presup = p.codigo_presup" +
 	" AND pl.institucion_id_fk = (SELECT pu.institucion_id_fk FROM parkubicaciones pu WHERE pu.id = p.ubicacion_id_fk)"
 
-// membershipKindSQL classifies a movement: "venta" for a plan-coded movement that charged
-// money (the purchase ticket), "visita" for a plan-coded $0 one, and empty for any other or an
-// annulled one.
+// membershipKindSQL classifies a movement: "venta" for a plan-coded purchase ticket (it charged
+// money, or a period was paid with its pagoId, as the ticket of a free plan is), "visita" for any
+// other plan-coded one, and empty for any other or an annulled one.
 const membershipKindSQL = "CASE WHEN p.fecha_hora_anula IS NOT NULL THEN ''" +
 	" WHEN NOT EXISTS (SELECT 1 FROM " + planOfMovement + ") THEN ''" +
-	" WHEN p.monto_total > 0 THEN 'venta' ELSE 'visita' END"
+	" WHEN p.monto_total > 0 OR EXISTS (SELECT 1 FROM parkmembresias_periodos mp WHERE mp.pago_id = p.pago_id) THEN 'venta' ELSE 'visita' END"
 
 // applyPlanDescriptions names plan-coded movements after their plan when no rate matches.
 func applyPlanDescriptions(movements []models.Movement) {

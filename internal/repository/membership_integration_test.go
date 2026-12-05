@@ -270,6 +270,20 @@ func TestMembershipsIntegration(t *testing.T) {
 	if len(page.Movements) != 2 || page.TotalCount != 2 || page.TotalIngresos != 0 {
 		t.Fatalf("visits filter: %d rows, %v", len(page.Movements), page.TotalCount)
 	}
+	// A free plan's sale ticket charges $0 but is still a sale: its pagoId is a period's pago_id.
+	mov("freesale", 9001, 8, 0, true, false)
+	exec("INSERT INTO parkmembresias_periodos (id, membresia_id_fk, tipo, plan_id_fk, inicio, fin, monto, pago_id, usuario, fecha_hora_venta) VALUES ('p-free', 9, 'compra', ?, '2026-09-01', '2026-09-30', 0, 'freesale', 'admin@x.com', '2026-09-01 08:00:00')", p1.ID)
+	page, _ = GetMovements(MovementFilter{UbicacionID: 8, Tipo: "normal", Membresia: MembershipSales}, 1, 50)
+	sales := map[string]bool{}
+	for _, m := range page.Movements {
+		sales[m.PagoID] = m.Membresia == "venta"
+	}
+	if len(page.Movements) != 2 || !sales["sale"] || !sales["freesale"] {
+		t.Fatalf("a free plan sale is a sale, not a visit: %+v", page.Movements)
+	}
+	exec("DELETE FROM parkmembresias_periodos WHERE id = 'p-free'")
+	exec("DELETE FROM parkmovimientos WHERE pago_id = 'freesale'")
+
 	page, _ = GetMovements(MovementFilter{UbicacionID: 8, Tipo: "normal", Membresia: MembershipSales}, 1, 50)
 	if len(page.Movements) != 1 || page.IngresosMembresias != 25 {
 		t.Fatalf("sales filter: %+v", page)
