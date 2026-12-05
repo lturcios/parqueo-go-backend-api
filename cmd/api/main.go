@@ -9,6 +9,7 @@ import (
 	"github.com/parqueo/api/internal/api/handlers"
 	"github.com/parqueo/api/internal/api/middleware"
 	"github.com/parqueo/api/internal/database"
+	"github.com/parqueo/api/internal/rates"
 	"github.com/parqueo/api/internal/repository"
 	"github.com/parqueo/api/internal/usermgmt"
 )
@@ -18,6 +19,7 @@ func main() {
 	database.ConnectDB()
 	rateChanger := newRateChanger()
 	users := usermgmt.NewService(repository.UserStore{})
+	rateAdmin := rates.NewService(repository.RateStore{})
 
 	app := fiber.New()
 
@@ -36,6 +38,9 @@ func main() {
 
 	// Users
 	handlers.RegisterUserRoutes(api, users)
+
+	// Rate management (admins)
+	handlers.RegisterRateAdminRoutes(api, rateAdmin)
 
 	// Movements & Stats
 	api.Get("/dashboard/stats", handlers.GetDashboardStats)
