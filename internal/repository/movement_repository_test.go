@@ -208,3 +208,32 @@ func TestReportMovementsQueryUsesJornadaBounds(t *testing.T) {
 		t.Errorf("expected the jornada start among the query values, got %v", stmt.Vars)
 	}
 }
+
+func TestOwedAmountUsesPeriodAndToleranceOfTheFirstTier(t *testing.T) {
+	entry := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	tiers := []models.Rate{
+		{TiempoMinimo: 1, TiempoMaximo: 1, PrecioUnitario: 10, Periodo: "D", TiempoTolerancia: 15},
+		{TiempoMinimo: 2, TiempoMaximo: 30, PrecioUnitario: 8, Periodo: "D", TiempoTolerancia: 15},
+	}
+	cases := []struct {
+		stay        time.Duration
+		wantAmount  float64
+		wantMinutes uint
+	}{
+		{15 * time.Minute, 0, 15},                   // within the tolerance
+		{15*time.Minute + time.Second, 10, 16},      // first day
+		{24*time.Hour + time.Minute, 18, 24*60 + 1}, // second day started
+	}
+	for _, c := range cases {
+		amount, minutes := owedAmount(tiers, entry, entry.Add(c.stay))
+		if amount != c.wantAmount || minutes != c.wantMinutes {
+			t.Errorf("stay %v: got %.2f/%d, want %.2f/%d", c.stay, amount, minutes, c.wantAmount, c.wantMinutes)
+		}
+	}
+}
+
+func TestOwedAmountWithoutTiersIsZero(t *testing.T) {
+	if amount, _ := owedAmount(nil, time.Now().Add(-time.Hour), time.Now()); amount != 0 {
+		t.Fatalf("got %.2f, want 0", amount)
+	}
+}

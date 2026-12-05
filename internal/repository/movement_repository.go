@@ -2,12 +2,12 @@ package repository
 
 import (
 	"context"
-	"math"
 	"time"
 
 	"github.com/parqueo/api/internal/database"
 	"github.com/parqueo/api/internal/domain/models"
 	"github.com/parqueo/api/internal/ratechange"
+	"github.com/parqueo/api/internal/rates"
 	"gorm.io/gorm"
 )
 
@@ -23,53 +23,31 @@ func GetMovementByID(pagoID string) (*models.Movement, error) {
 // CalculateOwedAmount returns the amount owed if the vehicle left now and the minutes elapsed.
 // A rate without configured tiers owes nothing; a failed rate lookup returns its error.
 func CalculateOwedAmount(entryTime time.Time, budgetCode int, locationID uint) (float64, uint, error) {
-	rates, err := GetRatesForCalculation(budgetCode, locationID)
+	tiers, err := GetRatesForCalculation(budgetCode, locationID)
 	if err != nil {
 		return 0, 0, err
 	}
-	if len(rates) == 0 {
-		return 0, 0, nil
+	amount, minutes := owedAmount(tiers, entryTime, time.Now())
+	return amount, minutes, nil
+}
+
+// owedAmount applies the rate rules to the current tiers of a code, sorted by tiempo_minimo.
+func owedAmount(tiers []models.Rate, entry, exit time.Time) (float64, uint) {
+	minutes := rates.ElapsedMinutes(entry, exit)
+	return ratePlan(tiers).Amount(minutes), uint(minutes)
+}
+
+// ratePlan builds the plan of a rate code from its tier rows. Period and tolerance belong
+// to the whole code; they are read from its first tier.
+func ratePlan(tiers []models.Rate) rates.Plan {
+	if len(tiers) == 0 {
+		return rates.Plan{}
 	}
-
-	diff := time.Now().Sub(entryTime).Minutes()
-	totalMinutes := uint(diff)
-	
-	// Por ahora asumimos Periodo 'H' (Horas). Si es 'D' (Días) la lógica se escala.
-	// Redondeo hacia arriba a la unidad superior
-	totalUnits := int(math.Ceil(diff / 60.0))
-	if totalUnits == 0 {
-		totalUnits = 1
+	plan := rates.Plan{Period: tiers[0].Periodo, Tolerance: tiers[0].TiempoTolerancia}
+	for _, t := range tiers {
+		plan.Tiers = append(plan.Tiers, rates.Tier{Min: t.TiempoMinimo, Max: t.TiempoMaximo, Price: t.PrecioUnitario})
 	}
-
-	var totalOwed float64
-	remainingUnits := totalUnits
-
-	for _, rate := range rates {
-		if remainingUnits <= 0 {
-			break
-		}
-
-		// Capacidad de este tramo
-		tierSize := (rate.TiempoMaximo - rate.TiempoMinimo) + 1
-		
-		unitsInThisTier := 0
-		if remainingUnits > tierSize {
-			unitsInThisTier = tierSize
-		} else {
-			unitsInThisTier = remainingUnits
-		}
-
-		totalOwed += float64(unitsInThisTier) * rate.PrecioUnitario
-		remainingUnits -= unitsInThisTier
-	}
-
-	// Si sobran unidades y ya no hay más tramos, usamos el precio del último tramo encontrado
-	if remainingUnits > 0 && len(rates) > 0 {
-		lastRate := rates[len(rates)-1]
-		totalOwed += float64(remainingUnits) * lastRate.PrecioUnitario
-	}
-
-	return totalOwed, totalMinutes, nil
+	return plan
 }
 
 func RegisterAnnulment(pagoID string, userEmail string) (*models.Movement, error) {

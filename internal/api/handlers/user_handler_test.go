@@ -3,7 +3,9 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -311,5 +313,18 @@ func TestFullStackAuthorization(t *testing.T) {
 		if got := callAs(t, app, c.as, c.method, c.path, c.body); got != c.status {
 			t.Fatalf("%s: expected %d, got %d", c.name, c.status, got)
 		}
+	}
+}
+
+func httptestRequest(method, path, body string) *http.Request {
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	return req
+}
+
+func decodeJSON(t *testing.T, r io.Reader, v any) {
+	t.Helper()
+	if err := json.NewDecoder(r).Decode(v); err != nil {
+		t.Fatalf("decode response: %v", err)
 	}
 }
