@@ -241,3 +241,75 @@ func sendNoBody(t *testing.T, app *fiber.App, method, path, body string) (int, s
 	raw, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(raw)
 }
+
+// fullApp mirrors cmd/api/main.go: public /login, then the real JWT and WebAccount
+// middlewares in front of every other route.
+func fullApp(t *testing.T, store *memoryUsers) *fiber.App {
+	t.Helper()
+	t.Setenv("JWT_SECRET", "test-secret")
+	svc := usermgmt.NewService(store)
+	app := fiber.New()
+	api := app.Group("/api")
+	api.Post("/login", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"public": true}) })
+	api.Use(middleware.AuthMiddleware(), middleware.WebAccount(svc.Account))
+	RegisterUserRoutes(api, svc)
+	api.Get("/rates", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"ok": true}) })
+	return app
+}
+
+func signedToken(t *testing.T, email string) string {
+	t.Helper()
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"email": email, "ubicacion_id": float64(8), "exp": float64(4102444800)})
+	signed, err := token.SignedString([]byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signed
+}
+
+func callAs(t *testing.T, app *fiber.App, email, method, path, body string) int {
+	t.Helper()
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	if email != "" {
+		req.Header.Set("Authorization", "Bearer "+signedToken(t, email))
+	}
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestFullStackAuthorization(t *testing.T) {
+	store := newMemoryUsers(t)
+	store.accounts["op@example.com"] = usermgmt.Account{Email: "op@example.com", Role: usermgmt.RoleOperator, Active: true, InstitutionID: 1, LocationID: 8}
+	store.accounts["admin2@example.com"] = usermgmt.Account{Email: "admin2@example.com", Role: usermgmt.RoleAdmin, Active: true, InstitutionID: 2, LocationID: 20}
+	app := fullApp(t, store)
+
+	cases := []struct {
+		name, as, method, path, body string
+		status                       int
+	}{
+		{"login stays public", "", "POST", "/api/login", `{}`, 200},
+		{"no token", "", "GET", "/api/rates", "", 401},
+		{"operator token", "op@example.com", "GET", "/api/rates", "", 401},
+		{"unknown user", "ghost@example.com", "GET", "/api/rates", "", 401},
+		{"supervisor reads rates", "super@example.com", "GET", "/api/rates", "", 200},
+		{"supervisor lists users", "super@example.com", "GET", "/api/users", "", 403},
+		{"supervisor lists locations", "super@example.com", "GET", "/api/locations", "", 403},
+		{"foreign admin edits user", "admin2@example.com", "PATCH", "/api/users/super@example.com", `{"activo":false}`, 404},
+		{"foreign admin resets password", "admin2@example.com", "PUT", "/api/users/super@example.com/password", `{"password":"newpass123"}`, 404},
+		{"admin demotes self", "admin@example.com", "PATCH", "/api/users/admin@example.com", `{"rol":"supervisor"}`, 409},
+		{"admin resets own password", "admin@example.com", "PUT", "/api/users/ADMIN@example.com/password", `{"password":"newpass123"}`, 409},
+		{"admin assigns foreign location", "admin@example.com", "PATCH", "/api/users/super@example.com", `{"ubicacion_id":20}`, 400},
+		{"admin disables supervisor", "admin@example.com", "PATCH", "/api/users/super@example.com", `{"activo":false}`, 200},
+		{"disabled supervisor is signed out", "super@example.com", "GET", "/api/rates", "", 401},
+	}
+	for _, c := range cases {
+		if got := callAs(t, app, c.as, c.method, c.path, c.body); got != c.status {
+			t.Fatalf("%s: expected %d, got %d", c.name, c.status, got)
+		}
+	}
+}
