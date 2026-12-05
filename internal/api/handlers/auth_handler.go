@@ -9,6 +9,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/parqueo/api/internal/repository"
+	"github.com/parqueo/api/internal/usermgmt"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
@@ -42,6 +43,15 @@ func Login(c *fiber.Ctx) error {
 		return c.Status(401).JSON(fiber.Map{"error": "Invalid credentials"})
 	}
 
+	// The account status is checked only after the password, so it reveals nothing to
+	// someone who does not know the password.
+	if !user.Activo {
+		return c.Status(403).JSON(fiber.Map{"error": "This account is disabled"})
+	}
+	if !usermgmt.CanUseWeb(user.Rol, user.Activo) {
+		return c.Status(403).JSON(fiber.Map{"error": "This account has no web access"})
+	}
+
 	// Create JWT token
 	token := jwt.New(jwt.SigningMethodHS256)
 	claims := token.Claims.(jwt.MapClaims)
@@ -61,6 +71,7 @@ func Login(c *fiber.Ctx) error {
 			"nombre":         user.Nombre,
 			"ubicacion_id":   user.UbicacionID,
 			"institucion_id": user.InstitucionID,
+			"rol":            user.Rol,
 		},
 	})
 }

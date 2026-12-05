@@ -9,12 +9,15 @@ import (
 	"github.com/parqueo/api/internal/api/handlers"
 	"github.com/parqueo/api/internal/api/middleware"
 	"github.com/parqueo/api/internal/database"
+	"github.com/parqueo/api/internal/repository"
+	"github.com/parqueo/api/internal/usermgmt"
 )
 
 func main() {
 	// Initialize Database
 	database.ConnectDB()
 	rateChanger := newRateChanger()
+	users := usermgmt.NewService(repository.UserStore{})
 
 	app := fiber.New()
 
@@ -28,8 +31,11 @@ func main() {
 	// Auth
 	api.Post("/login", handlers.Login)
 
-	// Protected Routes
-	api.Use(middleware.AuthMiddleware())
+	// Protected Routes: a valid token of a user who may still use the web
+	api.Use(middleware.AuthMiddleware(), middleware.WebAccount(users.Account))
+
+	// Users
+	handlers.RegisterUserRoutes(api, users)
 
 	// Movements & Stats
 	api.Get("/dashboard/stats", handlers.GetDashboardStats)
