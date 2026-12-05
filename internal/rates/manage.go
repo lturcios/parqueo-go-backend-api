@@ -30,6 +30,7 @@ var (
 	ErrExists   = errors.New("this rate code is already current at this location")
 	ErrInUse    = errors.New("vehicles still inside use this rate")
 	ErrLocation = errors.New("the location does not belong to your institution")
+	ErrBusy     = errors.New("someone else is changing this rate, try again")
 )
 
 // ValidationError reports invalid input; its message is safe to show to the user.

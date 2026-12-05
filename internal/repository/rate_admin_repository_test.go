@@ -1,10 +1,12 @@
 package repository
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/parqueo/api/internal/rates"
 )
 
@@ -95,5 +97,20 @@ func TestGroupCodesSharesFirstTierFields(t *testing.T) {
 	}
 	if codes[1].Description != "" || codes[1].Reference != "" {
 		t.Fatalf("NULL text must read as empty, got %+v", codes[1])
+	}
+}
+
+func TestLockConflictsBecomeABusyRateError(t *testing.T) {
+	for _, number := range []uint16{1213, 1205} {
+		if err := rateLockConflict(&mysql.MySQLError{Number: number}); !errors.Is(err, rates.ErrBusy) {
+			t.Errorf("MySQL error %d: expected ErrBusy, got %v", number, err)
+		}
+	}
+	other := &mysql.MySQLError{Number: 1062}
+	if err := rateLockConflict(other); err != other {
+		t.Errorf("other errors must pass through, got %v", err)
+	}
+	if err := rateLockConflict(rates.ErrExists); err != rates.ErrExists {
+		t.Errorf("rule errors must pass through, got %v", err)
 	}
 }

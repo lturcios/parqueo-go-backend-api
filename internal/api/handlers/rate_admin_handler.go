@@ -110,7 +110,7 @@ func rateError(c *fiber.Ctx, action string, err error) error {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	case errors.Is(err, rates.ErrNotFound):
 		return c.Status(404).JSON(fiber.Map{"error": err.Error()})
-	case errors.Is(err, rates.ErrExists), errors.Is(err, rates.ErrInUse):
+	case errors.Is(err, rates.ErrExists), errors.Is(err, rates.ErrInUse), errors.Is(err, rates.ErrBusy):
 		return c.Status(409).JSON(fiber.Map{"error": err.Error()})
 	default:
 		log.Printf("rates: %s failed: %v", action, err)

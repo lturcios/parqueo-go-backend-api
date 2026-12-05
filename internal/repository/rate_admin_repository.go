@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/parqueo/api/internal/database"
 	"github.com/parqueo/api/internal/domain/models"
 	"github.com/parqueo/api/internal/rates"
@@ -126,6 +128,22 @@ func insertTiers(tx *gorm.DB, institutionID int16, locationID uint, d rates.Draf
 	return tx.Table("parktarifas").Create(rows)
 }
 
+// MySQL errors of a transaction that lost a lock to a concurrent one.
+const (
+	mysqlLockWaitTimeout = 1205
+	mysqlDeadlock        = 1213
+)
+
+// rateLockConflict reports a transaction rolled back by a concurrent change of the same
+// rate (for example two admins creating the same code) as rates.ErrBusy.
+func rateLockConflict(err error) error {
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) && (myErr.Number == mysqlDeadlock || myErr.Number == mysqlLockWaitTimeout) {
+		return rates.ErrBusy
+	}
+	return err
+}
+
 func lockedCurrentIDs(tx *gorm.DB, locationID uint, code int) ([]int, error) {
 	var ids []int
 	err := lockCurrentCode(tx, locationID, code).Pluck("id", &ids).Error
@@ -133,7 +151,7 @@ func lockedCurrentIDs(tx *gorm.DB, locationID uint, code int) ([]int, error) {
 }
 
 func (RateStore) Create(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
-	return database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return rateLockConflict(database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ids, err := lockedCurrentIDs(tx, locationID, d.Code)
 		if err != nil {
 			return err
@@ -142,11 +160,11 @@ func (RateStore) Create(ctx context.Context, institutionID int16, locationID uin
 			return rates.ErrExists
 		}
 		return insertTiers(tx, institutionID, locationID, d, vigencia).Error
-	})
+	}))
 }
 
 func (RateStore) Replace(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
-	return database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return rateLockConflict(database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ids, err := lockedCurrentIDs(tx, locationID, d.Code)
 		if err != nil {
 			return err
@@ -158,7 +176,7 @@ func (RateStore) Replace(ctx context.Context, institutionID int16, locationID ui
 			return err
 		}
 		return insertTiers(tx, institutionID, locationID, d, vigencia).Error
-	})
+	}))
 }
 
 // openVehiclesWithCode counts vehicles still inside a location under a rate code, using
@@ -171,7 +189,7 @@ func openVehiclesWithCode(db *gorm.DB, locationID uint, code int) *gorm.DB {
 }
 
 func (RateStore) Deactivate(ctx context.Context, locationID uint, code int) error {
-	return database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return rateLockConflict(database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ids, err := lockedCurrentIDs(tx, locationID, code)
 		if err != nil {
 			return err
@@ -187,5 +205,5 @@ func (RateStore) Deactivate(ctx context.Context, locationID uint, code int) erro
 			return rates.ErrInUse
 		}
 		return retireCode(tx, locationID, code).Error
-	})
+	}))
 }

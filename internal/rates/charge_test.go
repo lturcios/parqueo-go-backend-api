@@ -106,3 +106,29 @@ func TestAmountIsRoundedToCents(t *testing.T) {
 		t.Fatalf("got %v, want 0.3", got)
 	}
 }
+
+// Probes from the independent verification: real stays through ElapsedMinutes and Amount.
+func TestStaysAreChargedFromEntryToExitSeconds(t *testing.T) {
+	entry := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	hourly := Plan{Period: PeriodHour, Tolerance: 10, Tiers: []Tier{{Min: 1, Max: 2, Price: 1.5}, {Min: 3, Max: 4, Price: 1}}}
+	daily := Plan{Period: PeriodDay, Tiers: []Tier{{Min: 1, Max: 1, Price: 10}}}
+	cases := []struct {
+		plan Plan
+		stay time.Duration
+		want float64
+	}{
+		{hourly, 9*time.Minute + 30*time.Second, 0},
+		{hourly, 10 * time.Minute, 0},
+		{hourly, 10*time.Minute + time.Second, 1.5},
+		{hourly, 61 * time.Minute, 3},
+		{hourly, 3*time.Hour + time.Second, 5},
+		{hourly, 5 * time.Hour, 6},
+		{daily, 24 * time.Hour, 10},
+		{daily, 24*time.Hour + time.Minute, 20},
+	}
+	for _, c := range cases {
+		if got := c.plan.Amount(ElapsedMinutes(entry, entry.Add(c.stay))); got != c.want {
+			t.Errorf("%s plan, stay %v: got %.2f, want %.2f", c.plan.Period, c.stay, got, c.want)
+		}
+	}
+}

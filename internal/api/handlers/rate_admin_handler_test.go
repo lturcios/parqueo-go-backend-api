@@ -31,6 +31,9 @@ func (m *memoryRates) Current(ctx context.Context, locationID uint) ([]rates.Cod
 }
 
 func (m *memoryRates) Create(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
+	if d.Code == 4242 {
+		return rates.ErrBusy // another admin holds the lock
+	}
 	if _, ok := m.current[d.Code]; ok {
 		return rates.ErrExists
 	}
@@ -138,6 +141,7 @@ func TestRateRoutesMapRuleErrors(t *testing.T) {
 		{"current code", "POST", "/admin/rates?ubicacion_id=8", `{"codigo_presup":1002,"descripcion":"X","periodo":"H","tramos":[{"tiempo_minimo":1,"tiempo_maximo":9,"precio_unitario":1}]}`, 409},
 		{"replace unknown", "PUT", "/admin/rates/7777?ubicacion_id=8", validRateBody, 404},
 		{"replace bad code", "PUT", "/admin/rates/abc?ubicacion_id=8", validRateBody, 400},
+		{"concurrent change", "POST", "/admin/rates?ubicacion_id=8", `{"codigo_presup":4242,"descripcion":"X","periodo":"H","tramos":[{"tiempo_minimo":1,"tiempo_maximo":9,"precio_unitario":1}]}`, 409},
 		{"deactivate in use", "POST", "/admin/rates/1002/deactivate?ubicacion_id=8", "", 409},
 		{"deactivate unknown", "POST", "/admin/rates/7777/deactivate?ubicacion_id=8", "", 404},
 		{"preview bad period", "POST", "/admin/rates/preview", `{"periodo":"X","tramos":[{"tiempo_minimo":1,"tiempo_maximo":1,"precio_unitario":1}]}`, 400},
