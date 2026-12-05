@@ -77,6 +77,36 @@ type MovementFilter struct {
 	Tipo        string // "normal" u "otros"
 	TarifaID    uint   // Filtro específico para otros ingresos
 	Proyeccion  bool   // With Estado "todos", project the owed amount of open movements
+	Membresia   string // MembershipVisits or MembershipSales: only that kind of membership movement
+}
+
+// Values of MovementFilter.Membresia.
+const (
+	MembershipVisits = "visitas"
+	MembershipSales  = "ventas"
+)
+
+// planOfMovement selects the membership plans of the institution of a movement's location
+// that have the movement's budget code. A plan code is never a rate code (the web rejects
+// that), so a movement with one is a membership movement. Subqueries instead of joins keep
+// one row per movement.
+const planOfMovement = "parkplanesmembresia pl WHERE pl.codigo_presup = p.codigo_presup" +
+	" AND pl.institucion_id_fk = (SELECT pu.institucion_id_fk FROM parkubicaciones pu WHERE pu.id = p.ubicacion_id_fk)"
+
+// membershipKindSQL classifies a movement: "venta" for a plan-coded movement that charged
+// money (the purchase ticket), "visita" for a plan-coded $0 one, and empty for any other or an
+// annulled one.
+const membershipKindSQL = "CASE WHEN p.fecha_hora_anula IS NOT NULL THEN ''" +
+	" WHEN NOT EXISTS (SELECT 1 FROM " + planOfMovement + ") THEN ''" +
+	" WHEN p.monto_total > 0 THEN 'venta' ELSE 'visita' END"
+
+// applyPlanDescriptions names plan-coded movements after their plan when no rate matches.
+func applyPlanDescriptions(movements []models.Movement) {
+	for i := range movements {
+		if movements[i].TarifaDescripcion == "" {
+			movements[i].TarifaDescripcion = movements[i].PlanDescripcion
+		}
+	}
 }
 
 // movementsSelect picks one rate description per movement. A codigo_presup can have
@@ -84,7 +114,9 @@ type MovementFilter struct {
 // the current (vigente) rate and its first tier win.
 const movementsSelect = "p.*, (SELECT pt.descripcion FROM parktarifas pt" +
 	" WHERE pt.codigo_presup = p.codigo_presup AND pt.ubicacion_id_fk = p.ubicacion_id_fk" +
-	" ORDER BY pt.vigente DESC, pt.tiempo_minimo ASC LIMIT 1) AS tarifa_descripcion"
+	" ORDER BY pt.vigente DESC, pt.tiempo_minimo ASC LIMIT 1) AS tarifa_descripcion," +
+	" (SELECT pl.descripcion FROM " + planOfMovement + " ORDER BY pl.vigente DESC, pl.id ASC LIMIT 1) AS plan_descripcion," +
+	" " + membershipKindSQL + " AS membresia"
 
 // movementsQuery builds the filtered base query shared by the count, the revenue sum and the page.
 func movementsQuery(db *gorm.DB, filter MovementFilter) *gorm.DB {
@@ -116,25 +148,44 @@ func movementsQuery(db *gorm.DB, filter MovementFilter) *gorm.DB {
 		tx = tx.Where("p.fecha_horasale IS NOT NULL")
 	}
 
+	switch filter.Membresia {
+	case MembershipVisits:
+		tx = tx.Where(membershipKindSQL+" = ?", "visita")
+	case MembershipSales:
+		tx = tx.Where(membershipKindSQL+" = ?", "venta")
+	}
+
 	return tx
 }
 
-func GetMovements(filter MovementFilter, page int, pageSize int) ([]models.Movement, int64, float64, error) {
+// MovementPage is one page of movements with the totals of the whole filtered list.
+type MovementPage struct {
+	Movements []models.Movement
+	// TotalCount counts every movement of the filter, not only the page.
+	TotalCount int64
+	// TotalIngresos adds the stored amount of every movement of the filter: parking and
+	// membership sales together, as it always did.
+	TotalIngresos float64
+	// IngresosMembresias is the part of TotalIngresos that comes from membership sales.
+	IngresosMembresias float64
+}
+
+func GetMovements(filter MovementFilter, page int, pageSize int) (MovementPage, error) {
 	movements := []models.Movement{}
 	var totalCount int64
-	var totalIngresos float64
+	var totalIngresos, ingresosMembresias float64
 
 	// 1. Construir la consulta base con los filtros comunes
 	tx := movementsQuery(database.DB, filter)
 
 	// 2. Ejecutar conteo total usando una sesión independiente
 	if err := tx.Session(&gorm.Session{}).Count(&totalCount).Error; err != nil {
-		return nil, 0, 0, err
+		return MovementPage{}, err
 	}
 
 	// 3. Calcular ingresos totales usando una sesión independiente
-	if err := tx.Session(&gorm.Session{}).Select("IFNULL(SUM(p.monto_total), 0)").Row().Scan(&totalIngresos); err != nil {
-		return nil, 0, 0, err
+	if err := tx.Session(&gorm.Session{}).Select(incomeSelect).Row().Scan(&totalIngresos, &ingresosMembresias); err != nil {
+		return MovementPage{}, err
 	}
 
 	// 4. Obtener registros paginados usando una sesión independiente
@@ -147,15 +198,21 @@ func GetMovements(filter MovementFilter, page int, pageSize int) ([]models.Movem
 		Scan(&movements).Error
 
 	if err != nil {
-		return nil, 0, 0, err
+		return MovementPage{}, err
 	}
 
+	applyPlanDescriptions(movements)
 	if err := projectOwedAmounts(movements, filter, CalculateOwedAmount); err != nil {
-		return nil, 0, 0, err
+		return MovementPage{}, err
 	}
 
-	return movements, totalCount, totalIngresos, nil
+	return MovementPage{Movements: movements, TotalCount: totalCount, TotalIngresos: totalIngresos, IngresosMembresias: ingresosMembresias}, nil
 }
+
+// incomeSelect sums the stored amounts of the filtered movements and, apart, the ones of
+// membership sales.
+const incomeSelect = "IFNULL(SUM(p.monto_total), 0)," +
+	" IFNULL(SUM(CASE WHEN " + membershipKindSQL + " = 'venta' THEN p.monto_total ELSE 0 END), 0)"
 
 type owedAmountCalculator func(entryTime time.Time, budgetCode int, locationID uint) (float64, uint, error)
 
@@ -169,8 +226,8 @@ func projectOwedAmounts(movements []models.Movement, filter MovementFilter, calc
 		return nil
 	}
 	for i := range movements {
-		if movements[i].FechaHoraSale != nil {
-			continue
+		if movements[i].FechaHoraSale != nil || movements[i].Membresia != "" {
+			continue // a membership ticket projects nothing: its exit costs $0
 		}
 		monto, _, err := calculate(movements[i].FechaHoraEntra, int(movements[i].CodigoPresup), movements[i].UbicacionID)
 		if err != nil {

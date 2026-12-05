@@ -121,6 +121,7 @@ func TestPreviewValidatesRulesAndStays(t *testing.T) {
 
 // fakeStore records calls and mimics the Store contract.
 type fakeStore struct {
+	planCodes map[int]bool
 	locations map[uint]int16
 	current   map[uint]map[int]Code
 	vigencia  time.Time
@@ -137,6 +138,10 @@ func newFakeStore() *fakeStore {
 func (f *fakeStore) LocationInInstitution(ctx context.Context, locationID uint, institutionID int16) (bool, error) {
 	inst, ok := f.locations[locationID]
 	return ok && inst == institutionID, nil
+}
+
+func (f *fakeStore) PlanCodeInUse(ctx context.Context, institutionID int16, code int) (bool, error) {
+	return f.planCodes[code], nil
 }
 
 func (f *fakeStore) Current(ctx context.Context, locationID uint) ([]Code, error) {
@@ -216,5 +221,28 @@ func TestCreateRejectsACurrentCode(t *testing.T) {
 	d.Code = 1002
 	if _, err := testService(newFakeStore()).Create(context.Background(), 1, 8, d); !errors.Is(err, ErrExists) {
 		t.Fatalf("expected ErrExists, got %v", err)
+	}
+}
+
+func TestCreateAndReplaceRejectACodeUsedByAMembershipPlan(t *testing.T) {
+	store := newFakeStore()
+	store.planCodes = map[int]bool{9001: true}
+	svc := testService(store)
+
+	d := validDraft()
+	d.Code = 9001
+	if _, err := svc.Create(context.Background(), 1, 8, d); !errors.Is(err, ErrPlanCode) {
+		t.Fatalf("create: expected ErrPlanCode, got %v", err)
+	}
+	store.current[8][9001] = Code{Code: 9001}
+	if _, err := svc.Replace(context.Background(), 1, 8, 9001, validDraft()); !errors.Is(err, ErrPlanCode) {
+		t.Fatalf("replace: expected ErrPlanCode, got %v", err)
+	}
+	if store.replaced != nil {
+		t.Fatal("nothing may be written for a plan code")
+	}
+	// A code no plan uses keeps working.
+	if _, err := svc.Replace(context.Background(), 1, 8, 1002, validDraft()); err != nil {
+		t.Fatalf("replace of an ordinary code: %v", err)
 	}
 }

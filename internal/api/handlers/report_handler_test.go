@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/parqueo/api/internal/domain/models"
@@ -14,6 +15,7 @@ import (
 type reportCall struct {
 	locationID uint
 	estado     string
+	membresia  string
 	jornada    report.Jornada
 	limit      int
 }
@@ -23,8 +25,8 @@ func stubReport(t *testing.T, ctx repository.ReportContext, ctxErr error, moveme
 	call := &reportCall{}
 	origCtx, origMov := getReportContext, getReportMovements
 	getReportContext = func(locationID uint) (repository.ReportContext, error) { return ctx, ctxErr }
-	getReportMovements = func(locationID uint, estado string, j report.Jornada, limit int) ([]models.Movement, error) {
-		*call = reportCall{locationID, estado, j, limit}
+	getReportMovements = func(locationID uint, estado, membresia string, j report.Jornada, limit int) ([]models.Movement, error) {
+		*call = reportCall{locationID, estado, membresia, j, limit}
 		return movements, movErr
 	}
 	t.Cleanup(func() { getReportContext, getReportMovements = origCtx, origMov })
@@ -122,3 +124,34 @@ func TestMovementsReportRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestMovementsReportPassesTheMembershipFilter(t *testing.T) {
+	call := stubReport(t, repository.ReportContext{}, nil, nil, nil)
+
+	status, _ := send(t, reportApp(), "GET", "/reports/movements?fecha_inicio=2026-11-25&fecha_fin=2026-11-25&membresia=visitas", "")
+
+	if status != fiber.StatusOK || call.membresia != "visitas" {
+		t.Fatalf("expected the visits filter to reach the repository, got %d %+v", status, call)
+	}
+	call.membresia = "kept"
+	if status, _ := send(t, reportApp(), "GET", "/reports/movements?fecha_inicio=2026-11-25&fecha_fin=2026-11-25", ""); status != fiber.StatusOK || call.membresia != "" {
+		t.Fatalf("without the parameter the report is unfiltered, got %d %+v", status, call)
+	}
+	if status, payload := send(t, reportApp(), "GET", "/reports/movements?fecha_inicio=2026-11-25&fecha_fin=2026-11-25&membresia=otro", ""); status != fiber.StatusBadRequest || payload["error"] == nil {
+		t.Fatalf("an unknown membresia must be a 400, got %d %v", status, payload)
+	}
+}
+
+func TestMovementsReportSummaryCarriesTheMembershipFigures(t *testing.T) {
+	movements := []models.Movement{{PagoID: "a", CodigoPresup: 9001, Membresia: "venta", MontoTotal: 25, FechaHoraEntra: time.Now(), FechaHoraSale: ptrTime(time.Now())}}
+	stubReport(t, repository.ReportContext{}, nil, movements, nil)
+
+	status, payload := send(t, reportApp(), "GET", "/reports/movements?fecha_inicio=2026-11-25&fecha_fin=2026-11-25", "")
+
+	summary, _ := payload["resumen"].(map[string]any)
+	if status != fiber.StatusOK || summary["ingresos"] != float64(25) || summary["ingresos_membresias"] != float64(25) || summary["ingresos_parqueo"] != float64(0) || summary["ventas_membresia"] != float64(1) || summary["visitas_membresia"] != float64(0) {
+		t.Fatalf("unexpected summary %d %v", status, summary)
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }

@@ -151,3 +151,35 @@ func TestSummarizeEmpty(t *testing.T) {
 		t.Fatalf("expected zero summary with empty (non-nil) breakdowns, got %+v", s)
 	}
 }
+
+func TestSummarizeSeparatesMembershipIncomeAndCountsVisits(t *testing.T) {
+	movements := append(summaryFixture(),
+		// Membership sale: the purchase ticket closes at once and collected money.
+		models.Movement{PagoID: "f", CodigoPresup: 9001, TarifaDescripcion: "Monthly", Membresia: "venta", FechaHoraEntra: at("15:00"), FechaHoraSale: ptr(at("15:00")), FechaHoraPago: ptr(at("15:00")),
+			SerieEntrada: "E-006", SerieSalida: ptr("E-006"), MontoTotal: 25, TiempoMinutos: ptr(uint(0)), UsuarioSalida: ptr("caja1@x.com")},
+		// Two membership visits, one still inside, and an annulled one that does not count.
+		models.Movement{PagoID: "g", CodigoPresup: 9001, TarifaDescripcion: "Monthly", Membresia: "visita", FechaHoraEntra: at("16:00"), FechaHoraSale: ptr(at("17:00")), FechaHoraPago: ptr(at("17:00")),
+			SerieEntrada: "E-007", SerieSalida: ptr("E-007"), TiempoMinutos: ptr(uint(60)), UsuarioSalida: ptr("caja2@x.com")},
+		models.Movement{PagoID: "h", CodigoPresup: 9001, TarifaDescripcion: "Monthly", Membresia: "visita", FechaHoraEntra: at("18:00"), SerieEntrada: "E-008"},
+	)
+
+	s := Summarize(movements)
+
+	if s.Ingresos != 28.25 { // parking 3.25 + membership sale 25: the total keeps its meaning
+		t.Fatalf("expected total revenue 28.25, got %v", s.Ingresos)
+	}
+	if s.IngresosMembresias != 25 || s.IngresosParqueo != 3.25 {
+		t.Fatalf("expected 25 of membership sales and 3.25 of parking, got %v and %v", s.IngresosMembresias, s.IngresosParqueo)
+	}
+	if s.VentasMembresia != 1 || s.VisitasMembresia != 2 {
+		t.Fatalf("expected 1 sale and 2 visits, got %d and %d", s.VentasMembresia, s.VisitasMembresia)
+	}
+}
+
+func TestSummarizeWithoutMembershipsHasNoMembershipFigures(t *testing.T) {
+	s := Summarize(summaryFixture())
+
+	if s.IngresosMembresias != 0 || s.IngresosParqueo != 3.25 || s.VentasMembresia != 0 || s.VisitasMembresia != 0 {
+		t.Fatalf("unexpected membership figures: %+v", s)
+	}
+}

@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"math"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/parqueo/api/internal/repository"
@@ -33,6 +35,14 @@ func GetDashboardAnalytics(c *fiber.Ctx) error {
 	return c.JSON(data)
 }
 
+// getMovements is replaceable so tests need no database.
+var getMovements = repository.GetMovements
+
+// validMembershipFilter accepts the values of the optional membresia filter.
+func validMembershipFilter(v string) bool {
+	return v == "" || v == repository.MembershipVisits || v == repository.MembershipSales
+}
+
 func GetMovements(c *fiber.Ctx) error {
 	user := c.Locals("user").(*jwt.Token)
 	claims := user.Claims.(jwt.MapClaims)
@@ -48,20 +58,28 @@ func GetMovements(c *fiber.Ctx) error {
 		Tipo:        c.Query("tipo", "normal"),
 		TarifaID:    uint(cast.ToInt(c.Query("tarifa_id", "0"))),
 		Proyeccion:  c.QueryBool("proyeccion"),
+		Membresia:   c.Query("membresia"),
 		UbicacionID: locationID,
 	}
 
-	movements, totalCount, totalIngresos, err := repository.GetMovements(filter, page, pageSize)
+	if !validMembershipFilter(filter.Membresia) {
+		return c.Status(400).JSON(fiber.Map{"error": "membresia must be visitas or ventas"})
+	}
+
+	result, err := getMovements(filter, page, pageSize)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 
 	return c.JSON(fiber.Map{
-		"movements":       movements,
-		"total_count":     totalCount,
-		"total_ingresos": totalIngresos,
-		"page":           page,
-		"page_size":      pageSize,
+		"movements":      result.Movements,
+		"total_count":    result.TotalCount,
+		"total_ingresos": result.TotalIngresos,
+		// total_ingresos keeps adding everything; these two split it.
+		"total_ingresos_membresias": result.IngresosMembresias,
+		"total_ingresos_parqueo":    math.Round((result.TotalIngresos-result.IngresosMembresias)*100) / 100,
+		"page":                      page,
+		"page_size":                 pageSize,
 	})
 }
 

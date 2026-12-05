@@ -207,3 +207,12 @@ func (RateStore) Deactivate(ctx context.Context, locationID uint, code int) erro
 		return retireCode(tx, locationID, code).Error
 	}))
 }
+
+// PlanCodeInUse reports whether a membership plan of the institution has the budget code.
+func (RateStore) PlanCodeInUse(ctx context.Context, institutionID int16, code int) (bool, error) {
+	var count int64
+	err := database.DB.WithContext(ctx).Table("parkplanesmembresia").
+		Where("institucion_id_fk = ? AND codigo_presup = ?", institutionID, code).
+		Count(&count).Error
+	return count > 0, err
+}

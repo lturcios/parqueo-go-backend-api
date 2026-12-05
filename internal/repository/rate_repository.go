@@ -64,3 +64,14 @@ func (RateCatalog) Description(code int, locationID uint) (string, error) {
 	}
 	return rates[0].Descripcion, nil
 }
+
+// IsPlanCode reports whether the code is a membership plan code of the institution that owns
+// the location: the web never changes the rate of such a ticket nor sets it.
+func (RateCatalog) IsPlanCode(code int, locationID uint) (bool, error) {
+	var count int64
+	err := database.DB.Table("parkplanesmembresia pl").
+		Where("pl.codigo_presup = ?", code).
+		Where("pl.institucion_id_fk = (SELECT pu.institucion_id_fk FROM parkubicaciones pu WHERE pu.id = ?)", locationID).
+		Count(&count).Error
+	return count > 0, err
+}

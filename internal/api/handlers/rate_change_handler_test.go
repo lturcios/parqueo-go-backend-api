@@ -47,6 +47,10 @@ func (stubRates) VehicleRate(code int, locationID uint) (ratechange.Rate, bool, 
 	return ratechange.Rate{}, false, nil
 }
 
+func (stubRates) IsPlanCode(code int, locationID uint) (bool, error) {
+	return code == 9001, nil
+}
+
 func (stubRates) Description(code int, locationID uint) (string, error) {
 	return "VEHICULO LIVIANO", nil
 }
@@ -112,6 +116,8 @@ func TestChangeRateEndpointErrorMapping(t *testing.T) {
 		{"missing rate", &stubStore{connected: true, ticket: active}, `{}`, fiber.StatusBadRequest},
 		{"unknown rate", &stubStore{connected: true, ticket: active}, `{"codigo_presup":7777}`, fiber.StatusBadRequest},
 		{"same rate", &stubStore{connected: true, ticket: ratechange.Ticket{RateCode: 1002, Active: true}}, `{"codigo_presup":1002}`, fiber.StatusBadRequest},
+		{"membership ticket", &stubStore{connected: true, ticket: ratechange.Ticket{RateCode: 9001, Active: true}}, `{"codigo_presup":1002}`, fiber.StatusBadRequest},
+		{"membership plan as the new rate", &stubStore{connected: true, ticket: active}, `{"codigo_presup":9001}`, fiber.StatusBadRequest},
 		{"closed vehicle", &stubStore{connected: true, ticket: ratechange.Ticket{RateCode: 1001}}, `{"codigo_presup":1002}`, fiber.StatusConflict},
 		{"other income", &stubStore{connected: true, ticket: ratechange.Ticket{RateCode: 1001, Active: true, OtherIncome: true}}, `{"codigo_presup":1002}`, fiber.StatusConflict},
 		{"missing movement", &stubStore{connected: true, updateErr: ratechange.ErrNotFound}, `{"codigo_presup":1002}`, fiber.StatusNotFound},

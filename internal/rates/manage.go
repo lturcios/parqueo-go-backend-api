@@ -31,6 +31,7 @@ var (
 	ErrInUse    = errors.New("vehicles still inside use this rate")
 	ErrLocation = errors.New("the location does not belong to your institution")
 	ErrBusy     = errors.New("someone else is changing this rate, try again")
+	ErrPlanCode = errors.New("this budget code belongs to a membership plan of your institution")
 )
 
 // ValidationError reports invalid input; its message is safe to show to the user.
@@ -188,6 +189,9 @@ func defaultStays(p Plan) []int {
 
 // Store reads and versions parktarifas rows.
 type Store interface {
+	// PlanCodeInUse reports whether a membership plan of the institution uses the budget code:
+	// the POS treats a plan code as a free exit, so a rate must never share it.
+	PlanCodeInUse(ctx context.Context, institutionID int16, code int) (bool, error)
 	// LocationInInstitution reports whether a location belongs to an institution.
 	LocationInInstitution(ctx context.Context, locationID uint, institutionID int16) (bool, error)
 	// Current returns the current (vigente=1) codes of a location.
@@ -252,6 +256,9 @@ func (s *Service) Create(ctx context.Context, institutionID int16, locationID ui
 	if err != nil {
 		return Draft{}, err
 	}
+	if err := s.checkPlanCode(ctx, institutionID, d.Code); err != nil {
+		return Draft{}, err
+	}
 	return d, s.store.Create(ctx, institutionID, locationID, d, s.today())
 }
 
@@ -266,6 +273,9 @@ func (s *Service) Replace(ctx context.Context, institutionID int16, locationID u
 	if err != nil {
 		return Draft{}, err
 	}
+	if err := s.checkPlanCode(ctx, institutionID, d.Code); err != nil {
+		return Draft{}, err
+	}
 	return d, s.store.Replace(ctx, institutionID, locationID, d, s.today())
 }
 
@@ -275,4 +285,16 @@ func (s *Service) Deactivate(ctx context.Context, institutionID int16, locationI
 		return err
 	}
 	return s.store.Deactivate(ctx, locationID, code)
+}
+
+// checkPlanCode rejects a rate code that a membership plan of the institution uses.
+func (s *Service) checkPlanCode(ctx context.Context, institutionID int16, code int) error {
+	inUse, err := s.store.PlanCodeInUse(ctx, institutionID, code)
+	if err != nil {
+		return err
+	}
+	if inUse {
+		return ErrPlanCode
+	}
+	return nil
 }

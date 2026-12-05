@@ -38,6 +38,11 @@ func (f *fakeStore) UpdateTicket(ctx context.Context, docID, pagoID string, appl
 type fakeRates struct {
 	vehicle map[int]Rate   // current vehicle rates of location 8
 	all     map[int]string // every rate code of location 8
+	plans   map[int]bool   // membership plan codes of the institution
+}
+
+func (f fakeRates) IsPlanCode(code int, locationID uint) (bool, error) {
+	return f.plans[code], nil
 }
 
 func (f fakeRates) VehicleRate(code int, locationID uint) (Rate, bool, error) {
@@ -59,7 +64,8 @@ func newService(ticket Ticket) (*Service, *fakeStore) {
 			1001: {Description: "VEHICULO LIVIANO", UnitPrice: 1.50},
 			1002: {Description: "MOTOCICLETA", UnitPrice: 1.00},
 		},
-		all: map[int]string{1001: "VEHICULO LIVIANO", 1002: "MOTOCICLETA", 900: "TARIFA ANTIGUA"},
+		all:   map[int]string{1001: "VEHICULO LIVIANO", 1002: "MOTOCICLETA", 900: "TARIFA ANTIGUA"},
+		plans: map[int]bool{9001: true},
 	}
 	now := func() time.Time { return time.Date(2026, 11, 24, 23, 20, 0, 0, time.Local) }
 	return &Service{Store: store, Rates: rates, Now: now}, store
@@ -126,12 +132,17 @@ func TestChangeRateRejections(t *testing.T) {
 	otros := activeTicket()
 	otros.OtherIncome = true
 
+	member := activeTicket()
+	member.RateCode = 9001 // a membership visit
+
 	cases := []struct {
 		name   string
 		ticket Ticket
 		req    Request
 		want   error
 	}{
+		{"membership ticket", member, request(1002), ErrMembershipTicket},
+		{"membership plan as the new rate", activeTicket(), request(9001), ErrMembershipRate},
 		{"closed vehicle", closed, request(1002), ErrNotActive},
 		{"other income ticket", otros, request(1002), ErrNotVehicle},
 		{"same rate", activeTicket(), request(1001), ErrSameRate},

@@ -34,6 +34,11 @@ func GetMovementsReport(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "estado must be todos, activos or cerrados"})
 	}
 
+	membresia := c.Query("membresia")
+	if !validMembershipFilter(membresia) {
+		return c.Status(400).JSON(fiber.Map{"error": "membresia must be visitas or ventas"})
+	}
+
 	header, err := getReportContext(locationID)
 	if err != nil {
 		log.Printf("report: location %d context lookup failed: %v", locationID, err)
@@ -45,7 +50,7 @@ func GetMovementsReport(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	movements, err := getReportMovements(locationID, estado, jornada, maxReportRows+1)
+	movements, err := getReportMovements(locationID, estado, membresia, jornada, maxReportRows+1)
 	if err != nil {
 		log.Printf("report: location %d movements query failed: %v", locationID, err)
 		return c.Status(500).JSON(fiber.Map{"error": "Internal server error"})

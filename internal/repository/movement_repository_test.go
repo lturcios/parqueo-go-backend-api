@@ -179,7 +179,7 @@ func TestMovementMirrorStopsWhenTheRequestIsCancelled(t *testing.T) {
 
 func TestReportMovementsQueryUsesJornadaBounds(t *testing.T) {
 	var rows []models.Movement
-	stmt := reportMovementsQuery(dryRunDB(t), 8, "activos", "2026-11-24 15:00:00", "2026-11-25 15:00:00").Limit(10001).Find(&rows).Statement
+	stmt := reportMovementsQuery(dryRunDB(t), 8, "activos", "", "2026-11-24 15:00:00", "2026-11-25 15:00:00").Limit(10001).Find(&rows).Statement
 	sql := stmt.SQL.String()
 
 	for _, want := range []string{
@@ -235,5 +235,103 @@ func TestOwedAmountUsesPeriodAndToleranceOfTheFirstTier(t *testing.T) {
 func TestOwedAmountWithoutTiersIsZero(t *testing.T) {
 	if amount, _ := owedAmount(nil, time.Now().Add(-time.Hour), time.Now()); amount != 0 {
 		t.Fatalf("got %.2f, want 0", amount)
+	}
+}
+
+func TestMovementsSelectResolvesPlanDescriptionsAndTheMembershipKindWithoutJoins(t *testing.T) {
+	var rows []map[string]any
+	sql := movementsQuery(dryRunDB(t), MovementFilter{UbicacionID: 1}).Select(movementsSelect).Find(&rows).Statement.SQL.String()
+
+	for _, want := range []string{
+		"LIMIT 1) AS tarifa_descripcion", // the tariff description is still resolved exactly as before
+		"FROM parkplanesmembresia pl",
+		"AS plan_descripcion",
+		"AS membresia",
+		"'venta'",
+		"'visita'",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("expected %q in: %s", want, sql)
+		}
+	}
+	if strings.Contains(strings.ToUpper(sql), "JOIN") {
+		t.Errorf("plan lookups must be subqueries, not joins that duplicate movements: %s", sql)
+	}
+}
+
+func TestMovementsQueryFiltersMembershipVisitsAndSales(t *testing.T) {
+	cases := map[string]string{"visitas": "visita", "ventas": "venta"}
+	for filter, kind := range cases {
+		var count int64
+		stmt := movementsQuery(dryRunDB(t), MovementFilter{UbicacionID: 1, Membresia: filter}).Count(&count).Statement
+		if !strings.Contains(stmt.SQL.String(), "FROM parkplanesmembresia pl") {
+			t.Errorf("%s: expected the plan lookup in: %s", filter, stmt.SQL.String())
+		}
+		found := false
+		for _, v := range stmt.Vars {
+			found = found || v == kind
+		}
+		if !found {
+			t.Errorf("%s: expected %q among the values %v", filter, kind, stmt.Vars)
+		}
+	}
+	var count int64
+	sql := movementsQuery(dryRunDB(t), MovementFilter{UbicacionID: 1}).Count(&count).Statement.SQL.String()
+	if strings.Contains(sql, "parkplanesmembresia") {
+		t.Errorf("without the filter the count must not look at plans: %s", sql)
+	}
+}
+
+func TestPlanDescriptionsFillMovementsWithoutATariff(t *testing.T) {
+	movements := []models.Movement{
+		{PagoID: "tariff", TarifaDescripcion: "MOTO", PlanDescripcion: ""},
+		{PagoID: "plan", TarifaDescripcion: "", PlanDescripcion: "Membresía mensual"},
+		{PagoID: "both", TarifaDescripcion: "AUTO", PlanDescripcion: "Membresía mensual"},
+		{PagoID: "none"},
+	}
+
+	applyPlanDescriptions(movements)
+
+	want := []string{"MOTO", "Membresía mensual", "AUTO", ""}
+	for i, m := range movements {
+		if m.TarifaDescripcion != want[i] {
+			t.Errorf("%s: expected %q, got %q", m.PagoID, want[i], m.TarifaDescripcion)
+		}
+	}
+}
+
+func TestProjectOwedAmountsProjectsZeroForMembershipTickets(t *testing.T) {
+	entry := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	movements := []models.Movement{
+		{PagoID: "visit", FechaHoraEntra: entry, Membresia: "visita"},
+		{PagoID: "vehicle", FechaHoraEntra: entry},
+	}
+	var calledFor []string
+	calculate := func(entryTime time.Time, budgetCode int, locationID uint) (float64, uint, error) {
+		calledFor = append(calledFor, "called")
+		return 9.99, 0, nil
+	}
+
+	if err := projectOwedAmounts(movements, MovementFilter{Estado: "activos"}, calculate); err != nil {
+		t.Fatal(err)
+	}
+
+	if movements[0].MontoTotal != 0 {
+		t.Fatalf("a membership visit projects $0, got %v", movements[0].MontoTotal)
+	}
+	if movements[1].MontoTotal != 9.99 || len(calledFor) != 1 {
+		t.Fatalf("an ordinary vehicle keeps projecting (got %v, %d lookups)", movements[1].MontoTotal, len(calledFor))
+	}
+}
+
+func TestReportMovementsQueryFiltersMembershipVisits(t *testing.T) {
+	var rows []models.Movement
+	stmt := reportMovementsQuery(dryRunDB(t), 8, "todos", MembershipVisits, "2026-11-24 15:00:00", "2026-11-25 15:00:00").Find(&rows).Statement
+	found := false
+	for _, v := range stmt.Vars {
+		found = found || v == "visita"
+	}
+	if !found || strings.Count(stmt.SQL.String(), "FROM parkplanesmembresia pl") < 3 {
+		t.Errorf("expected the visit filter next to the plan columns, got: %s %v", stmt.SQL.String(), stmt.Vars)
 	}
 }
