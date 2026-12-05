@@ -8,6 +8,8 @@ type User struct {
 	Email           string    `gorm:"primaryKey;type:varchar(120)" json:"email"`
 	Nombre          string    `gorm:"type:varchar(120);not null" json:"nombre"`
 	Password        string    `gorm:"type:varchar(60);not null" json:"-"`
+	Rol             string    `gorm:"column:rol;type:varchar(10);not null" json:"rol"`
+	Activo          bool      `gorm:"column:activo;not null" json:"activo"`
 	LastAction      string    `gorm:"type:varchar(10);default:''" json:"last_action"`
 	LastTime        time.Time `gorm:"autoUpdateNow" json:"last_time"`
 	InstitucionID   int16     `gorm:"column:institucion_id_fk;not null" json:"institucion_id"`

@@ -15,11 +15,25 @@ import (
 
 func stubUser(t *testing.T, storedPassword string) {
 	t.Helper()
+	stubAccount(t, storedPassword, "admin", true)
+}
+
+func stubAccount(t *testing.T, storedPassword, role string, active bool) {
+	t.Helper()
 	original := getUserByEmail
 	getUserByEmail = func(email string) (*models.User, error) {
-		return &models.User{Email: email, Nombre: "Admin", Password: storedPassword, UbicacionID: 1, InstitucionID: 1}, nil
+		return &models.User{Email: email, Nombre: "Admin", Password: storedPassword, Rol: role, Activo: active, UbicacionID: 1, InstitucionID: 1}, nil
 	}
 	t.Cleanup(func() { getUserByEmail = original })
+}
+
+func bcryptHash(t *testing.T, password string) string {
+	t.Helper()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(hash)
 }
 
 func postLogin(t *testing.T, email, password string) (int, map[string]any) {
@@ -87,6 +101,7 @@ func TestLoginAcceptsCorrectBcryptPassword(t *testing.T) {
 		"nombre":         "Admin",
 		"ubicacion_id":   float64(1),
 		"institucion_id": float64(1),
+		"rol":            "admin",
 	}
 	for key, value := range want {
 		if user[key] != value {
@@ -145,5 +160,61 @@ func TestLoginReportsDatabaseFailureAsServerError(t *testing.T) {
 	}
 	if _, ok := payload["token"]; ok {
 		t.Fatal("expected no token in response")
+	}
+}
+
+func TestLoginAcceptsActiveSupervisor(t *testing.T) {
+	stubAccount(t, bcryptHash(t, "secret123"), "supervisor", true)
+
+	status, payload := postLogin(t, "super@example.com", "secret123")
+
+	if status != fiber.StatusOK {
+		t.Fatalf("expected 200, got %d (%v)", status, payload)
+	}
+	if user, _ := payload["user"].(map[string]any); user["rol"] != "supervisor" {
+		t.Fatalf("expected rol supervisor, got %v", payload["user"])
+	}
+}
+
+func TestLoginRejectsDisabledAccount(t *testing.T) {
+	stubAccount(t, bcryptHash(t, "secret123"), "admin", false)
+
+	status, payload := postLogin(t, "admin@example.com", "secret123")
+
+	if status != fiber.StatusForbidden {
+		t.Fatalf("expected 403, got %d", status)
+	}
+	if payload["error"] != "This account is disabled" {
+		t.Fatalf("unexpected error %v", payload["error"])
+	}
+	if _, ok := payload["token"]; ok {
+		t.Fatal("expected no token in response")
+	}
+}
+
+func TestLoginRejectsOperatorWithoutWebAccess(t *testing.T) {
+	stubAccount(t, bcryptHash(t, "secret123"), "operador", true)
+
+	status, payload := postLogin(t, "op@example.com", "secret123")
+
+	if status != fiber.StatusForbidden {
+		t.Fatalf("expected 403, got %d", status)
+	}
+	if payload["error"] != "This account has no web access" {
+		t.Fatalf("unexpected error %v", payload["error"])
+	}
+	if _, ok := payload["token"]; ok {
+		t.Fatal("expected no token in response")
+	}
+}
+
+// A disabled account with a wrong password must not reveal that it exists.
+func TestLoginChecksPasswordBeforeAccountStatus(t *testing.T) {
+	stubAccount(t, bcryptHash(t, "secret123"), "operador", false)
+
+	status, payload := postLogin(t, "op@example.com", "wrong")
+
+	if status != fiber.StatusUnauthorized || payload["error"] != "Invalid credentials" {
+		t.Fatalf("expected 401 Invalid credentials, got %d %v", status, payload["error"])
 	}
 }
