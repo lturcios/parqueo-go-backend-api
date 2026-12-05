@@ -2,8 +2,11 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -48,7 +51,7 @@ func membershipConflict(err error) error {
 		return membership.ErrDeadlock
 	case myErr.Number == mysqlLockWaitTimeout:
 		return membership.ErrBusy
-	case myErr.Number == mysqlDuplicateKey && strings.Contains(myErr.Message, "parkplanesmembresia"):
+	case myErr.Number == mysqlDuplicateKey && strings.Contains(myErr.Message, "uq_planes_codigo"):
 		return membership.ErrPlanCode
 	case myErr.Number == mysqlDuplicateKey && strings.Contains(myErr.Message, "uq_membresias_placa"):
 		return membership.ErrPlateTaken
@@ -135,16 +138,19 @@ func planWriteConflict(err error) error {
 
 func (MembershipStore) CreatePlan(ctx context.Context, institutionID int16, p membership.Plan) (membership.Plan, error) {
 	var created membership.Plan
-	err := planWriteConflict(database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockInstitution(tx, institutionID); err != nil {
+	// The institution lock waits at most lockWaitSeconds too (review R3-002).
+	err := planWriteConflict(withBoundedLockWait(ctx, func(conn *gorm.DB) error {
+		return conn.Transaction(func(tx *gorm.DB) error {
+			if err := lockInstitution(tx, institutionID); err != nil {
+				return err
+			}
+			if err := codeConflict(tx, institutionID, p.Code); err != nil {
+				return err
+			}
+			row, err := insertPlan(tx, institutionID, p)
+			created = row.plan()
 			return err
-		}
-		if err := codeConflict(tx, institutionID, p.Code); err != nil {
-			return err
-		}
-		row, err := insertPlan(tx, institutionID, p)
-		created = row.plan()
-		return err
+		})
 	}))
 	if err != nil {
 		return membership.Plan{}, err
@@ -339,7 +345,16 @@ func withBoundedLockWait(ctx context.Context, fn func(conn *gorm.DB) error) erro
 		if err := conn.Exec(fmt.Sprintf("SET SESSION innodb_lock_wait_timeout = %d", lockWaitSeconds)).Error; err != nil {
 			return err
 		}
-		defer conn.WithContext(context.Background()).Exec("SET SESSION innodb_lock_wait_timeout = DEFAULT")
+		defer func() {
+			if err := conn.WithContext(context.Background()).Exec("SET SESSION innodb_lock_wait_timeout = DEFAULT").Error; err != nil {
+				// Never hand a connection with the short wait back to the pool: other transactions
+				// (rate admin, sales) would inherit it. driver.ErrBadConn makes database/sql close it.
+				log.Printf("memberships: could not reset the lock wait, closing the connection: %v", err)
+				if c, ok := conn.Statement.ConnPool.(*sql.Conn); ok {
+					_ = c.Raw(func(any) error { return driver.ErrBadConn })
+				}
+			}
+		}()
 		return fn(conn)
 	})
 }

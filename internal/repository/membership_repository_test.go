@@ -26,6 +26,8 @@ func TestMembershipConflictMapsLockAndUniqueKeyErrors(t *testing.T) {
 	}{
 		{&mysql.MySQLError{Number: 1213, Message: "Deadlock found"}, membership.ErrDeadlock},
 		{&mysql.MySQLError{Number: 1062, Message: "Duplicate entry '1-9001' for key 'parkplanesmembresia.uq_planes_codigo'"}, membership.ErrPlanCode},
+		// MySQL before 8.0.19 and MariaDB name only the key (review R3-001).
+		{&mysql.MySQLError{Number: 1062, Message: "Duplicate entry '1-9001' for key 'uq_planes_codigo'"}, membership.ErrPlanCode},
 		{&mysql.MySQLError{Number: 1205, Message: "Lock wait timeout exceeded"}, membership.ErrBusy},
 		{&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'x' for key 'parkmembresias.uq_membresias_placa'"}, membership.ErrPlateTaken},
 		{&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'x' for key 'uq_membresias_placa'"}, membership.ErrPlateTaken},
