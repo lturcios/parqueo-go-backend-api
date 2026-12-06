@@ -31,6 +31,7 @@ var (
 	ErrInUse    = errors.New("vehicles still inside use this rate")
 	ErrLocation = errors.New("the location does not belong to your institution")
 	ErrBusy     = errors.New("someone else is changing this rate, try again")
+	ErrPlanCode = errors.New("this budget code belongs to a membership plan of your institution")
 )
 
 // ValidationError reports invalid input; its message is safe to show to the user.
@@ -192,10 +193,14 @@ type Store interface {
 	LocationInInstitution(ctx context.Context, locationID uint, institutionID int16) (bool, error)
 	// Current returns the current (vigente=1) codes of a location.
 	Current(ctx context.Context, locationID uint) ([]Code, error)
-	// Create inserts the tiers of a new current code, or returns ErrExists.
+	// Create inserts the tiers of a new current code, or returns ErrExists, or ErrPlanCode when
+	// a membership plan of the institution uses the code: the POS treats a plan code as a free
+	// exit, so a rate must never share it. The plan check and the write run in one transaction
+	// serialized per institution with the plan creation.
 	Create(ctx context.Context, institutionID int16, locationID uint, d Draft, vigencia time.Time) error
 	// Replace sets the current tiers of a code to vigente=0 and inserts the new ones in one
-	// transaction, or returns ErrNotFound when the code is not current at the location.
+	// transaction, or returns ErrNotFound when the code is not current at the location, or
+	// ErrPlanCode like Create.
 	Replace(ctx context.Context, institutionID int16, locationID uint, d Draft, vigencia time.Time) error
 	// Deactivate sets the current tiers of a code to vigente=0, or returns ErrNotFound, or
 	// ErrInUse while open vehicle movements of the location use the code.

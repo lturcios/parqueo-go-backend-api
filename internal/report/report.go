@@ -98,6 +98,10 @@ type Summary struct {
 	TicketsSalida         int                 `json:"tickets_salida"`
 	TicketsUtilizados     int                 `json:"tickets_utilizados"`
 	Ingresos              float64             `json:"ingresos"`
+	IngresosParqueo       float64             `json:"ingresos_parqueo"`
+	IngresosMembresias    float64             `json:"ingresos_membresias"`
+	VentasMembresia       int                 `json:"ventas_membresia"`
+	VisitasMembresia      int                 `json:"visitas_membresia"`
 	TiempoPromedioMinutos float64             `json:"tiempo_promedio_minutos"`
 	PorTarifa             []RateBreakdown     `json:"por_tarifa"`
 	PorOperador           []OperatorBreakdown `json:"por_operador"`
@@ -124,13 +128,15 @@ func stayMinutes(m models.Movement) float64 {
 	return m.FechaHoraSale.Sub(m.FechaHoraEntra).Minutes()
 }
 
-// Summarize counts movements and tickets, adds up revenue and builds the rate and operator
+// Summarize counts movements and tickets, adds up revenue (Ingresos keeps adding everything;
+// IngresosParqueo and IngresosMembresias split it, membership sales being the closed
+// plan-coded tickets that collected money) and builds the rate and operator
 // breakdowns. Annulled movements count as movements and tickets but not as revenue or stays.
 func Summarize(movements []models.Movement) Summary {
 	s := Summary{Movimientos: len(movements), PorTarifa: []RateBreakdown{}, PorOperador: []OperatorBreakdown{}}
 	rates := map[uint]*RateBreakdown{}
 	operators := map[string]*OperatorBreakdown{}
-	var totalStay float64
+	var totalStay, membershipIncome float64
 
 	for _, m := range movements {
 		s.TicketsEntrada++
@@ -147,6 +153,9 @@ func Summarize(movements []models.Movement) Summary {
 		default:
 			s.Cerrados++
 			s.Ingresos += m.MontoTotal
+			if m.Membresia == "venta" {
+				membershipIncome += m.MontoTotal
+			}
 			totalStay += stayMinutes(m)
 			user := ""
 			if m.UsuarioSalida != nil {
@@ -159,6 +168,13 @@ func Summarize(movements []models.Movement) Summary {
 			}
 			op.Cobros++
 			op.Ingresos += m.MontoTotal
+		}
+
+		switch m.Membresia {
+		case "venta":
+			s.VentasMembresia++
+		case "visita":
+			s.VisitasMembresia++
 		}
 
 		rate := rates[m.CodigoPresup]
@@ -174,6 +190,8 @@ func Summarize(movements []models.Movement) Summary {
 
 	s.TicketsUtilizados = s.TicketsEntrada + s.TicketsSalida
 	s.Ingresos = roundCents(s.Ingresos)
+	s.IngresosMembresias = roundCents(membershipIncome)
+	s.IngresosParqueo = roundCents(s.Ingresos - membershipIncome)
 	if s.Cerrados > 0 {
 		s.TiempoPromedioMinutos = math.Round(totalStay / float64(s.Cerrados))
 	}

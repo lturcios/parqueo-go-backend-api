@@ -13,9 +13,10 @@ import (
 
 // memoryRates is an in-memory rates.Store: location 8 belongs to institution 1.
 type memoryRates struct {
-	current map[int]rates.Code
-	open    map[int]bool
-	created *rates.Draft
+	planCodes map[int]bool
+	current   map[int]rates.Code
+	open      map[int]bool
+	created   *rates.Draft
 }
 
 func (m *memoryRates) LocationInInstitution(ctx context.Context, locationID uint, institutionID int16) (bool, error) {
@@ -31,6 +32,9 @@ func (m *memoryRates) Current(ctx context.Context, locationID uint) ([]rates.Cod
 }
 
 func (m *memoryRates) Create(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
+	if m.planCodes[d.Code] {
+		return rates.ErrPlanCode
+	}
 	if d.Code == 4242 {
 		return rates.ErrBusy // another admin holds the lock
 	}
@@ -43,6 +47,9 @@ func (m *memoryRates) Create(ctx context.Context, institutionID int16, locationI
 }
 
 func (m *memoryRates) Replace(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
+	if m.planCodes[d.Code] {
+		return rates.ErrPlanCode
+	}
 	if _, ok := m.current[d.Code]; !ok {
 		return rates.ErrNotFound
 	}
@@ -65,8 +72,9 @@ func rateAdminApp(t *testing.T, as string) (*fiber.App, *memoryRates) {
 	t.Helper()
 	users := usermgmt.NewService(newMemoryUsers(t))
 	store := &memoryRates{
-		current: map[int]rates.Code{1002: {Code: 1002, Description: "MOTO", Period: "H", IconFile: nil, Vigencia: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Tiers: []rates.Tier{{Min: 1, Max: 999, Price: 0.5}}}},
-		open:    map[int]bool{1002: true},
+		current:   map[int]rates.Code{1002: {Code: 1002, Description: "MOTO", Period: "H", IconFile: nil, Vigencia: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Tiers: []rates.Tier{{Min: 1, Max: 999, Price: 0.5}}}},
+		open:      map[int]bool{1002: true},
+		planCodes: map[int]bool{9001: true},
 	}
 	app := fiber.New()
 	app.Use(func(c *fiber.Ctx) error {
@@ -141,6 +149,7 @@ func TestRateRoutesMapRuleErrors(t *testing.T) {
 		{"current code", "POST", "/admin/rates?ubicacion_id=8", `{"codigo_presup":1002,"descripcion":"X","periodo":"H","tramos":[{"tiempo_minimo":1,"tiempo_maximo":9,"precio_unitario":1}]}`, 409},
 		{"replace unknown", "PUT", "/admin/rates/7777?ubicacion_id=8", validRateBody, 404},
 		{"replace bad code", "PUT", "/admin/rates/abc?ubicacion_id=8", validRateBody, 400},
+		{"plan code on create", "POST", "/admin/rates?ubicacion_id=8", `{"codigo_presup":9001,"descripcion":"X","periodo":"H","tramos":[{"tiempo_minimo":1,"tiempo_maximo":9,"precio_unitario":1}]}`, 409},
 		{"concurrent change", "POST", "/admin/rates?ubicacion_id=8", `{"codigo_presup":4242,"descripcion":"X","periodo":"H","tramos":[{"tiempo_minimo":1,"tiempo_maximo":9,"precio_unitario":1}]}`, 409},
 		{"deactivate in use", "POST", "/admin/rates/1002/deactivate?ubicacion_id=8", "", 409},
 		{"deactivate unknown", "POST", "/admin/rates/7777/deactivate?ubicacion_id=8", "", 404},

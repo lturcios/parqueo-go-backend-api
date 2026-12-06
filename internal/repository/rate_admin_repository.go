@@ -150,8 +150,30 @@ func lockedCurrentIDs(tx *gorm.DB, locationID uint, code int) ([]int, error) {
 	return ids, err
 }
 
+// lockInstitutionCode takes the institution lock the plan creation takes too, then rejects
+// a code a membership plan uses: the POS treats a plan code as a free exit, so a rate must
+// never share it, and the check cannot race a concurrent plan creation.
+func lockInstitutionCode(tx *gorm.DB, institutionID int16, code int) error {
+	if err := lockInstitution(tx, institutionID); err != nil {
+		return err
+	}
+	var plans int64
+	if err := tx.Table("parkplanesmembresia").
+		Where("institucion_id_fk = ? AND codigo_presup = ?", institutionID, code).
+		Count(&plans).Error; err != nil {
+		return err
+	}
+	if plans > 0 {
+		return rates.ErrPlanCode
+	}
+	return nil
+}
+
 func (RateStore) Create(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
 	return rateLockConflict(database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockInstitutionCode(tx, institutionID, d.Code); err != nil {
+			return err
+		}
 		ids, err := lockedCurrentIDs(tx, locationID, d.Code)
 		if err != nil {
 			return err
@@ -165,6 +187,9 @@ func (RateStore) Create(ctx context.Context, institutionID int16, locationID uin
 
 func (RateStore) Replace(ctx context.Context, institutionID int16, locationID uint, d rates.Draft, vigencia time.Time) error {
 	return rateLockConflict(database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockInstitutionCode(tx, institutionID, d.Code); err != nil {
+			return err
+		}
 		ids, err := lockedCurrentIDs(tx, locationID, d.Code)
 		if err != nil {
 			return err

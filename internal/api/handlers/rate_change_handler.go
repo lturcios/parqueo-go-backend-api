@@ -81,7 +81,8 @@ func ChangeRate(svc *ratechange.Service) fiber.Handler {
 			return c.Status(404).JSON(fiber.Map{"error": err.Error()})
 		case errors.Is(err, ratechange.ErrNotActive), errors.Is(err, ratechange.ErrNotVehicle):
 			return c.Status(409).JSON(fiber.Map{"error": err.Error()})
-		case errors.Is(err, ratechange.ErrInvalidRate), errors.Is(err, ratechange.ErrSameRate):
+		case errors.Is(err, ratechange.ErrInvalidRate), errors.Is(err, ratechange.ErrSameRate),
+			errors.Is(err, ratechange.ErrMembershipTicket), errors.Is(err, ratechange.ErrMembershipRate):
 			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 		default:
 			log.Printf("change rate: movement %s at location %d failed: %v", pagoID, locationID, err)

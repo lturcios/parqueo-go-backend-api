@@ -55,18 +55,19 @@ func GetReportContext(locationID uint) (ReportContext, error) {
 // reportMovementsQuery selects the regular movements of the location that entered within the
 // jornada span (after, until], oldest first (pago_id breaks ties so pages are stable), with
 // the same filters as the movements listing.
-func reportMovementsQuery(db *gorm.DB, locationID uint, estado, after, until string) *gorm.DB {
-	return movementsQuery(db, MovementFilter{UbicacionID: locationID, Estado: estado, Tipo: "normal"}).
+func reportMovementsQuery(db *gorm.DB, locationID uint, estado, membresia, after, until string) *gorm.DB {
+	return movementsQuery(db, MovementFilter{UbicacionID: locationID, Estado: estado, Tipo: "normal", Membresia: membresia}).
 		Where("p.fecha_horaentra > ? AND p.fecha_horaentra <= ?", after, until).
 		Select(movementsSelect).
 		Order("p.fecha_horaentra ASC, p.pago_id ASC")
 }
 
 // GetReportMovements returns at most limit movements of the jornada span.
-func GetReportMovements(locationID uint, estado string, jornada report.Jornada, limit int) ([]models.Movement, error) {
+func GetReportMovements(locationID uint, estado, membresia string, jornada report.Jornada, limit int) ([]models.Movement, error) {
 	movements := []models.Movement{}
-	err := reportMovementsQuery(database.DB, locationID, estado, jornada.After, jornada.Until).
+	err := reportMovementsQuery(database.DB, locationID, estado, membresia, jornada.After, jornada.Until).
 		Limit(limit).
 		Scan(&movements).Error
+	applyPlanDescriptions(movements)
 	return movements, err
 }

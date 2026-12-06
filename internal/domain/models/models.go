@@ -71,6 +71,13 @@ type Movement struct {
 	FechaHoraAnula  *time.Time `gorm:"column:fecha_hora_anula" json:"fecha_hora_anula"`
 	FechaHoraUpdate time.Time  `gorm:"column:fecha_hora_update;autoUpdateNow" json:"fecha_hora_update"`
 	TarifaDescripcion string  `gorm:"->" json:"tarifa_descripcion"`
+	// PlanDescripcion is the description of the membership plan whose code the movement
+	// carries; it only fills TarifaDescripcion when no rate matches.
+	PlanDescripcion string `gorm:"->" json:"-"`
+	// Membresia is "visita" for a $0 membership visit, "venta" for a membership sale (amount
+	// over 0) and empty for every other movement. A movement belongs to a membership when its
+	// codigo_presup is a plan code of the institution.
+	Membresia string `gorm:"->" json:"membresia"`
 }
 
 func (Movement) TableName() string {

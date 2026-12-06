@@ -21,6 +21,10 @@ var (
 	ErrNotVehicle  = errors.New("other income tickets cannot change rate")
 	ErrInvalidRate = errors.New("the rate is not a current vehicle rate of this location")
 	ErrSameRate    = errors.New("the movement already has this rate")
+
+	// A membership ticket carries a plan code; its exit is free, so its rate never changes.
+	ErrMembershipTicket = errors.New("membership tickets cannot change rate")
+	ErrMembershipRate   = errors.New("a membership plan cannot be used as a ticket rate")
 )
 
 // maxObservations is the size of parkmovimientos.observaciones (varchar(200)).
@@ -61,6 +65,8 @@ type Store interface {
 type Rates interface {
 	// VehicleRate returns a current vehicle rate of the location, or ok=false.
 	VehicleRate(code int, locationID uint) (rate Rate, ok bool, err error)
+	// IsPlanCode reports whether the code belongs to a membership plan of the location's institution.
+	IsPlanCode(code int, locationID uint) (bool, error)
 	// Description returns the description of any rate code of the location, current or not.
 	Description(code int, locationID uint) (string, error)
 }
@@ -130,6 +136,13 @@ func (s *Service) ChangeRate(ctx context.Context, req Request) (Result, error) {
 	if !validPagoID(req.PagoID) {
 		return Result{}, ErrNotFound
 	}
+	plan, err := s.Rates.IsPlanCode(req.NewRateCode, req.LocationID)
+	if err != nil {
+		return Result{}, err
+	}
+	if plan {
+		return Result{}, ErrMembershipRate
+	}
 	newRate, ok, err := s.Rates.VehicleRate(req.NewRateCode, req.LocationID)
 	if err != nil {
 		return Result{}, err
@@ -146,6 +159,13 @@ func (s *Service) ChangeRate(ctx context.Context, req Request) (Result, error) {
 			return Change{}, ErrNotActive
 		case ticket.OtherIncome:
 			return Change{}, ErrNotVehicle
+		}
+		if member, err := s.Rates.IsPlanCode(int(ticket.RateCode), req.LocationID); err != nil {
+			return Change{}, err
+		} else if member {
+			return Change{}, ErrMembershipTicket
+		}
+		switch {
 		case ticket.RateCode == int64(req.NewRateCode):
 			return Change{}, ErrSameRate
 		}
